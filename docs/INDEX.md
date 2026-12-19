@@ -4,6 +4,6 @@ Every markdown doc in the repo. Status: **current** (matches the code), **behind
 
 | Path | Covers | Area | Status |
 |---|---|---|---|
-| `DESIGN.md` | The design: base OS and runtime, install tooling, signed manifests, update and rollback, report-back, remote access and the support switch, backup, repo layout, test plan, decisions and open questions | Design | current (draft; open questions in §12, nothing built yet) |
+| `DESIGN.md` | The design: base OS and runtime (bare-metal Debian and a Proxmox LXC target), hardware, install tooling, signed manifests, update and rollback, report-back, remote access and the support switch, backup, repo layout, test plan, decisions and open questions | Design | current (draft; open questions in §12, nothing built yet) |
 | `CLAUDE.md` | Standing rules for Claude: design first, no private values, VMs, committing and pushing, docs index, overview page | Project | current |
 | `docs/INDEX.md` | This map of every doc | Docs | current |

@@ -1,9 +1,9 @@
 # Lunchbox: design
 
-**Status:** draft, revised after Matt's first review (19 Dec 2026). Nothing is built yet. Decisions so far
+**Status:** draft, revised after Matt's second review (19 Dec 2026). Nothing is built yet. Decisions so far
 and the remaining questions are in §12.
 
-Lunchbox turns a bare mini PC into a **Family Cloud** box (Nextcloud and Immich, reached over Tailscale,
+Lunchbox turns a bare PC into a **Family Cloud** box (Nextcloud and Immich, reached over Tailscale,
 with an encrypted off-site backup to Backblaze B2 through rclone crypt) in one unattended run, then keeps
 it up to date. It's used three ways:
 
@@ -23,7 +23,7 @@ up one major version at a time.
 
 | Area | Home server (from the guides) | Lunchbox |
 |---|---|---|
-| Base | Proxmox host with an Ubuntu 24.04 unprivileged LXC (CT 100), Docker inside it | **Debian 13 on bare metal, Docker Compose** (§2) |
+| Base | Proxmox host with an Ubuntu 24.04 unprivileged LXC (CT 100), Docker inside it | **Debian 13 on bare metal, Docker Compose** (§2); a `proxmox-lxc` target for Matt's server and guide readers |
 | Disks | Proxmox and the containers on the SSD; photos, files, dumps and backups on the HDD | Two disks, as now: system and app state on the SSD (Btrfs); photos, files and dumps on the HDD |
 | Apps | Immich, Nextcloud with MariaDB, Redis and cron, Collabora, Homepage, extras | v1: Immich, Nextcloud (Calendar and Contacts), Collabora, Homepage. Extras later |
 | Versions | Immich pinned by hand; Nextcloud pinned to its major; the rest `latest` | Every image pinned **by digest** in a signed manifest |
@@ -63,9 +63,25 @@ up one major version at a time.
 | Rebuild the box from a backup | `lunchbox install` on fresh Debian, then `lunchbox restore` from B2 (§8, "Rebuild") |
 | Web UI | Not needed. Support goes over Tailscale SSH |
 
-**Matt's home server.** It stays on Proxmox. Lunchbox runs there inside a **Debian 13 VM** rather than an
-LXC, so it's the same target as a sold box and Btrfs snapshots work. How to move CT 100's data across is
-covered in §12.
+**Proxmox is still supported, as a second target.** Lunchbox has two install targets:
+
+| Target | For | App state and rollback point |
+|---|---|---|
+| `debian` | **Sold boxes**, DIY on a spare PC | Btrfs `@state` volume on the SSD, Btrfs snapshots |
+| `proxmox-lxc` | **Matt's home server**, guide readers who already run Proxmox | The LXC's root disk on `local-lvm`, rollback point taken with `pct snapshot` on the host |
+
+In `proxmox-lxc`, Lunchbox runs inside a Debian 13 LXC set up the way the guides set up CT 100 (nesting,
+keyctl, `/dev/net/tun`, iGPU, bind mounts from the HDD), and a small helper on the Proxmox host
+(`lunchbox-host`) takes and restores the snapshots, because a container can't snapshot itself. Everything
+else (manifests, the updater, health checks, backup, reporting) is the same code. It's built after the
+`debian` target works (§11), and every update is tested on both (§10). Details are in §12, "Matt's home
+server".
+
+**Why not Proxmox for sold boxes too?** It would work, and it would give `vzdump`, a web UI and room for
+more containers later. But for a box nobody will log in to: Proxmox's own updates are meant to be done by
+hand (`full-upgrade`, its kernels), which goes against unattended OS updates (requirement 7); Docker in an
+LXC is the setup Proxmox advises against, and its workarounds become something Lunchbox must keep working
+on every box; and it's one more layer to support remotely. A customer gets nothing from it.
 
 **Why Debian and not Ubuntu (which CT 100 uses):** there are no snaps, it's smaller, the release cycle is
 slow and predictable (security support for trixie until about 2028, LTS to about 2030), and the
@@ -91,16 +107,22 @@ in the first spike:** that Debian 13's Docker and Compose versions handle Immich
 data, the same split as the home server. The installer refuses to run without a second disk (DIY users
 can override with `LUNCHBOX_SINGLE_DISK=1`, which puts `data` in a folder on the SSD).
 
-**Hardware note:** most true mini PCs (NUC-style, N100/N150) only take 2.5" drives, and 2.5" hard drives
-are mostly SMR and top out around 5 TB. So "SSD + HDD" points at one of:
+**Decided: refurbished business desktops** (Dell OptiPlex towers or similar, such as HP ProDesk or Lenovo
+ThinkCentre towers), the same kind as the home server. Better value than mini PCs at this spec, they take a
+3.5" CMR drive (and the tower has room for a second), and Intel 8th–10th gen chips have Quick Sync for
+Immich's video. What that means for Lunchbox:
 
-| Option | Fits | Notes |
-|---|---|---|
-| **Small-form-factor desktop** (OptiPlex SFF, HP ProDesk SFF, ThinkCentre SFF), used | NVMe + **3.5" CMR HDD** | Recommended. Same family as the home server, cheap used, 4–20 TB drives, quiet enough. Bigger than a mini PC |
-| Mini PC with a 2.5" bay | NVMe + 2.5" drive | Only with a 2.5" **SSD** for data (4 TB SATA SSDs are affordable now); avoid 2.5" SMR HDDs |
-| Mini PC with two M.2 slots | NVMe + NVMe | Fastest and quietest, dearest per TB |
-
-The software doesn't care which; the choice is price, size and capacity (question A in §12).
+- **Not tied to one model.** The installer checks for: UEFI, x86-64, at least 16 GB RAM (warn under 16),
+  one SSD (NVMe or SATA) and one rotational drive. The system disk is the SSD, the data disk is the largest
+  hard drive; `box.env` can name them explicitly instead.
+- **Intel iGPU:** if `/dev/dri/renderD128` exists, Immich gets Quick Sync; if not, it transcodes on the CPU.
+- **Firmware:** `fwupd` is installed, because Dell, HP and Lenovo publish BIOS updates through it. They're
+  reported in the heartbeat but not installed automatically.
+- **BIOS settings** that matter (from the guides, 4.2): power on after a power cut, SATA in AHCI mode,
+  boot order. They go on the build checklist for each box; on Dells, `cctk` (Dell Command | Configure) can
+  set them from Linux, which the installer can use where it's present.
+- **Used hard drives:** check before use as in the guides (1.3), plus the burn-in's long SMART test (§10).
+  New CMR drives are the safer default for customers' photos.
 
 App databases stay on the SSD, as they do now. Postgres on Btrfs gets `chattr +C` (no copy-on-write) on
 its data folder: snapshots still work, and write performance is like ext4's.
@@ -318,6 +340,7 @@ for each app that changes (Lunchbox itself first, then Nextcloud, Collabora, Hom
   1  stop        put Nextcloud in maintenance mode / pause Immich's jobs, then docker compose stop
   2  rollback    logical dump to data/dumps/pre-update/<serial>/ (pg_dumpall, mariadb-dump)
      point       → btrfs snapshot -r @state → snapshots/pre-<serial>-<app>
+                   (proxmox-lxc: lunchbox-host runs `pct snapshot <ct> pre-<serial>-<app>`)
                  → record the current rendered compose and .env (they're in @state, so the snapshot has them)
   3  apply       render the new template with the pinned digests → docker compose up -d
   4  migrate     app-specific hooks (below), with a time limit per app
@@ -450,18 +473,25 @@ the family's content**:
 ### Who owns the support tailnet
 
 A tailnet is tied for good to the identity it was created with (the home notes already hit this: a
-GitHub-login tailnet can't be moved to another login). So the support tailnet should belong to an identity
-that **is the business**, not to Matt personally:
+GitHub-login tailnet can't be moved to another login, and renaming that login locks the admin console
+until Tailscale support fixes it). So the support tailnet shouldn't belong to Matt's personal account.
 
-| Option | Works? | If the business is sold |
-|---|---|---|
-| **A GitHub organisation** (`there-ish`, once the personal account is renamed, per the home notes) as the tailnet's identity | Yes (to confirm at the spike: Tailscale's sign-up offers GitHub organisations) | The buyer is added to the org, made tailnet Owner, and Matt leaves. Nothing on the boxes changes. **Recommended** |
-| A new GitHub *user* account just for this | Works technically | Messy: an account belongs to one person, and GitHub's terms limit people to one free personal account (plus a machine account). Selling it means handing over a login. Not recommended |
-| A there-ish.com email (passkey or a Google Workspace / Microsoft 365 domain) | Yes | The domain goes with the business, so the identity does too. Fine if there-ish ever pays for Workspace; otherwise the org route is free |
+**Decided: a new GitHub organisation just for Lunchbox.** Matt creates it and owns it; the support tailnet
+is created through it, and the `lunchbox` and `lunchbox-channels` repos move into it.
 
-Until the org exists, the spike and the VM tests use a throwaway test tailnet, so nothing waits on it.
-The GitHub repos (`lunchbox`, `lunchbox-channels`) move into the same org; GitHub redirects old URLs, but
-the manifest URL baked into boxes should be the org's from the first sold box.
+- **Why it beats using the `there-ish` org:** it can be made today, without waiting for the personal
+  account's rename, so the manifest URL baked into the first boxes is final from the start. It also keeps
+  Lunchbox (open-source code plus the support tailnet) separate from the rest of there-ish, so it could be
+  handed on alone some day, though that's "a future me problem".
+- **Pick the name once.** The tailnet follows the org's name, so renaming the org later would cause the
+  same lock-out as renaming a personal account. Check the name is free on GitHub first.
+- **Not a second personal GitHub account:** an account is meant for one person, GitHub's terms limit
+  people to one free personal account (plus a machine account), and handing it on means handing over a
+  login.
+- **To confirm at the spike:** that Tailscale's sign-up offers a GitHub organisation as the tailnet's
+  identity. If it doesn't, the fallback is a passkey sign-up with a dedicated email address.
+
+Until then, the spike and the VM tests use a throwaway test tailnet, so nothing waits on it.
 
 ### The customer's support switch (requirement: "customer-controlled on/off")
 
@@ -612,6 +642,7 @@ domains and fails if there are any.
 | VM: failure | Before each release | (a) an image digest that doesn't exist → fails in `prepare`, nothing touched. (b) a health check made to fail (a template that breaks the app) → rolled back, data intact, report says so. (c) **power off the VM mid-migration** → on boot, rolled back automatically. (d) a tampered or replayed manifest served → ignored. (e) the disk nearly full → refused in `check` |
 | VM: majors | When a manifest crosses one | Nextcloud N → N+1; an Immich release with a template change or migration hook, run against the seeded data |
 | VM: backup | Before each release | Backup to a **local S3 (MinIO) in a container** standing in for B2 (same rclone crypt setup), then `lunchbox restore` onto a second fresh VM → counts and checksums match |
+| VM: `proxmox-lxc` | Before each release | Proxmox VE installed in a test VM (LXCs need no nested virtualisation), a guides-style Debian 13 LXC, then the install, update and failure scenarios again, with rollback through `pct snapshot`. Plus `lunchbox import` from a guides-style CT with seeded data |
 | VM: reboot and OS updates | Before each release | Run unattended-upgrades by hand, reboot, everything comes back, the heartbeat shows the reboot |
 | Tailscale | Manual, at the spike and when Tailscale changes | A test tailnet with an ephemeral tagged key: join, `serve`, share to a second test account |
 | Hardware | Every sold box, before it ships | Install from USB on the real box, SMART checks on both disks, a 24-hour burn-in with the heartbeat green, restore test, handover sheet printed |
@@ -634,7 +665,8 @@ server on the host. A test VM is given that public key, never the real one.
 4. The updater with rollback; VM update and failure tests.
 5. Backup (`backup setup`) and restore; heartbeat and reporting.
 6. Installer ISO, handover, support panel and `release`, `tools/` (make, sign, promote, new-box).
-7. `lunchbox import` (from a guides-style server) and the canary VM on Matt's server (§12); then pilot.
+7. The canary OptiPlex (`debian` target); then pilot.
+8. The `proxmox-lxc` target, `lunchbox-host` and `lunchbox import`; then Matt's family server (§12).
 
 ---
 
@@ -651,59 +683,59 @@ server on the host. A test VM is given that public key, never the real one.
 | Q12 | Apps in v1 | Immich, Nextcloud (Calendar, Contacts), **Collabora and Homepage** |
 | Q6 | Disks | **Two disks: an SSD for the system and app state, a CMR hard drive for data** (§2). Which box takes them is question A |
 
-### Matt's home server (Q4): migrate, and how hard
+### Decided at the second review (19 Dec 2026)
 
-**Is Proxmox with LXCs lighter?** On *your* server, yes, a bit, and LXC was the right call there:
-containers share the host's kernel, reserve no memory, and get the HDD and iGPU by simple bind mounts. A VM
-on the same box costs:
+| # | Question | Decision |
+|---|---|---|
+| Q1 | Support tailnet | A **new GitHub organisation just for Lunchbox** owns the tailnet and the repos (§7). Replaces the first review's "GitHub organisation for the business" |
+| A | Hardware | **Refurbished OptiPlex towers or similar**: SSD + 3.5" CMR HDD, 16 GB+ (§2). Storage size per box still open |
+| Q4 | Matt's home server | Stays on Proxmox: Lunchbox gets a **`proxmox-lxc` target** (§2), so no VM is needed. See below |
 
-- **memory:** its own kernel and Debian, about 0.5–1 GB, and its RAM is set aside rather than shared
-  (ballooning gets some back). On 16 GB with CT 100 already given 8 GB, that's affordable;
-- **CPU and disk speed:** a few percent with KVM and virtio; you won't notice it for Immich or Nextcloud;
-- **plumbing, which is the real cost:** the VM can't bind-mount host folders, so the data disk is
-  passed to it whole (or shared with virtiofs), and the iGPU for Immich's video transcoding must be passed
-  through too (doable on a 9th-gen Intel, but fiddly; without it Immich transcodes on the CPU, which the
-  i7-9700 copes with, just slower).
+### Matt's home server: VM versus LXC, and the move
 
-On a **sold box** there's no hypervisor at all, so Debian with Docker is lighter than either.
+**Would a VM use more RAM and run slower?** Slightly more RAM, yes: about 0.5–1 GB for its own kernel and
+Debian, and its memory is set aside rather than shared. Slower, only in theory: a few percent with KVM,
+which you wouldn't notice in Immich or Nextcloud. The real cost of a VM is setup: the hard drive and the
+iGPU have to be handed to it whole. That's why the plan is now to stay with an LXC on your server.
 
-**How hard is the move?** It's a backup-and-restore, but a well-understood one, and worth scripting as
-`lunchbox import` because guide readers will want the same thing:
+**Bare metal** (sold boxes) is lighter than either, as there's no Proxmox underneath.
 
-1. **Data:** dump Immich's Postgres and Nextcloud's MariaDB in CT 100 (the nightly jobs already do), then
-   copy `photos/` and `files/` to the new box's data disk. Copying is the slow part: hours for a few
-   hundred GB on the same machine, so overnight.
-2. **The fiddly bits `import` must handle:** Nextcloud's `config.php` secrets (`instanceid`,
-   `passwordsalt`, `secret`) carried over unchanged; file ownership (the LXC maps `www-data` to
-   100033 on the host, a VM uses plain 33); Immich's upload paths, which are the same inside the
-   container, so they should carry over as they are; Immich's and Nextcloud's versions must match
-   Lunchbox's manifest at import time (upgrade first, then import).
-3. **Phones keep working** if the new box takes the old Tailscale name: rename CT 100's node first, then
-   the new box takes `family-cloud`, and the HTTPS addresses don't change. (Your box stays on your family
-   tailnet, not the support tailnet; Lunchbox's `box.env` allows that, which DIY users need anyway.)
-4. **Fallback:** CT 100 stays, stopped, for a month. Undoing the move means starting it again and swapping
-   the names back.
+**How the move works with the `proxmox-lxc` target:** much easier than the VM plan, because the photos and
+files **don't move at all**.
 
-Hands-on time about an evening, plus the overnight copy.
+1. Create a new Debian 13 LXC (say CT 103), set up like CT 100, with **the same bind mounts** to
+   `/mnt/pve/data/photos` and `files`.
+2. Install Lunchbox in it with your family tailnet in `box.env` (not the support tailnet).
+3. `lunchbox import`: stop CT 100's apps, dump the databases, restore them into CT 103, carry over
+   Nextcloud's `config.php` secrets (`instanceid`, `passwordsalt`, `secret`), and check versions match
+   the manifest (update CT 100 first if needed). File ownership and paths are already right, since both
+   are LXCs on the same host.
+4. Rename CT 100's Tailscale node, give CT 103 the `family-cloud` name, so the phones' addresses don't
+   change.
+5. Keep CT 100 stopped for a month as the fallback. **Never run both at once**: they'd be writing to the
+   same folders.
 
-**Recommendation, in two steps:**
+About an evening, with no overnight copy. Navidrome, Memos and the other extras stay in CT 100 until
+Lunchbox covers them, so either keep CT 100 running for those with only Immich and Nextcloud stopped, or
+move them by hand (question B2 below).
 
-1. **Now (the canary):** a fresh Debian 13 VM on the Proxmox host, with its own small virtual disks,
-   **imported from a copy** of your real databases and a sample of the photos. It exercises `import` and
-   every update against real data, and the family isn't touched.
-2. **After Lunchbox has come through one real update cycle (about a quarter later), move the family:**
-   fit the second 4 TB drive already on your list, pass it whole to the VM as its data disk, and run
-   `import` for real. The current HDD keeps the Proxmox backups and CT 101, and later holds the local
-   backup copy you were planning to make with that second drive.
+**Canary and pilot, now that there are two targets.** The canary should run what customers run. So:
+
+- **Canary:** the first refurbished OptiPlex, on the `debian` target, kept at your house with a copy of
+  your databases and a sample of photos. It's also the demo unit and a spare.
+- **Your family server:** on the `proxmox-lxc` target, following the canary a few days later (it's
+  your real data, so it goes after the canary, not first).
+- **Pilot (your brother's):** whichever target his server is; question B1.
 
 ### Still open
 
-- **A. Which hardware for sold boxes?** A used small-form-factor desktop with a 3.5" CMR drive
-  (recommended), a mini PC with a 2.5" SSD for data, or a mini PC with two NVMe drives (§2). And how much
-  storage in the standard box (4 TB?) and how much RAM (16 GB recommended with Collabora and Immich's
-  machine learning)?
-- **B. Is the home server plan above OK?** Canary VM with a copy of your data now, family moved over
-  about a quarter later.
+- **A2. Storage in the standard box:** 4 TB, or bigger? (B2 costs the customer about US$7 per TB per
+  month for what they actually store, not for the drive size.)
+- **B1. Your brother's server:** is it a guides-style Proxmox box (then pilot tests `proxmox-lxc`), or will
+  he get a bare-metal box (then pilot tests `debian`)?
+- **B2. Your extras** (Navidrome, Memos, and later Jellyfin): add them to Lunchbox as optional apps, or
+  leave them in CT 100, managed by hand as now?
+- **B3. A first OptiPlex as canary** (and demo unit), as above, rather than a VM?
 - **C. Support "off" versus "release":** are you happy for these to be two steps (off = pause your access,
   still updated; release = leave there-ish support, optionally still updated), rather than off meaning
   "leave"?
