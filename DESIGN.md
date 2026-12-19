@@ -1,6 +1,6 @@
 # Lunchbox: design
 
-**Status:** draft, revised after Matt's fifth review (19 Dec 2026). Nothing is built yet. Decisions so far
+**Status:** draft, revised after Matt's sixth review (19 Dec 2026). Nothing is built yet. Decisions so far
 and the remaining questions are in §12.
 
 Lunchbox turns a bare PC into a **Family Cloud** box (Nextcloud and Immich, reached over Tailscale,
@@ -23,7 +23,7 @@ up one major version at a time.
 
 | Area | Home server (from the guides) | Lunchbox |
 |---|---|---|
-| Base | Proxmox host with an Ubuntu 24.04 unprivileged LXC (CT 100), Docker inside it | **Debian 13 on bare metal, Docker Compose** (§2); a `proxmox-lxc` target for Matt's server and guide readers |
+| Base | Proxmox host with an Ubuntu 24.04 unprivileged LXC (CT 100), Docker inside it | **Debian 13 on bare metal, Docker Compose**, the same on every box including Matt's (§2) |
 | Disks | Proxmox and the containers on the SSD; photos, files, dumps and backups on the HDD | Two disks, as now: system and app state on the SSD (Btrfs); photos, files and dumps on the HDD |
 | Apps | Immich, Nextcloud with MariaDB, Redis and cron, Collabora, Homepage, extras | Immich, Nextcloud (Calendar and Contacts), Collabora, Homepage; Navidrome, Memos and Jellyfin as optional extras |
 | Versions | Immich pinned by hand; Nextcloud pinned to its major; the rest `latest` | Every image pinned **by digest** in a signed manifest |
@@ -62,68 +62,75 @@ up one major version at a time.
 | Rebuild the box from a backup | `lunchbox install` on fresh Debian, then `lunchbox restore` from B2 (§8, "Rebuild") |
 | Web UI | Not needed. Support goes over SSH through Tailscale |
 
-**Proxmox is still supported, as a second target.** Lunchbox has two install targets:
+**One target everywhere (decided at the sixth review).** Sold boxes, Matt's own server and DIY boxes all
+run Debian 13 directly on the hardware, so Matt's server gets exactly the same automation as customers
+and is a true canary. There's no Proxmox LXC target. DIY users who already run Proxmox put Lunchbox in a
+**Debian VM**, which is the setup Proxmox itself recommends for Docker; `lunchbox import` brings their
+data over from a guides-style container.
 
-| Target | For | App state and rollback point |
-|---|---|---|
-| `debian` | **Sold boxes**, DIY on a spare PC | Btrfs `@state` volume on the SSD, Btrfs snapshots |
-| `proxmox-lxc` | **Matt's home server**, guide readers who already run Proxmox | The LXC's root disk on `local-lvm`, rollback point taken with `pct snapshot` on the host |
+**One more reason against Docker in LXCs, from experience:** in November 2025 a Docker security fix
+(CVE-2025-52881, in `containerd.io` 1.7.28-2) stopped Docker containers starting inside Proxmox LXCs. The
+workarounds were holding back the security fix or turning off AppArmor for the container. Across many
+customer boxes, that would have meant every family offline at once.
 
-What runs on what (Proxmox and LXC appear **only** on Matt's server, because Proxmox is already there):
+### Running your own things alongside: three levels of isolation
 
-```
-Sold box (debian)                       Matt's server (proxmox-lxc)
-OptiPlex                                OptiPlex
-└─ Debian 13                            └─ Proxmox VE (already installed, stays)
-   └─ Docker: Immich, Nextcloud, …         └─ LXC running Debian 13
-                                              └─ Docker: Immich, Nextcloud, …
-```
+People increasingly self-host things they build, as Matt does (clown-car, a public demo). The box is for
+the family cloud first, so the rule is: **Lunchbox manages the family apps, never touches anything else,
+and nothing else can take what the family apps need.** There are three levels, from cheapest to strongest:
 
-In `proxmox-lxc`, Lunchbox runs inside a Debian 13 LXC set up the way the guides set up CT 100 (nesting,
-keyctl, `/dev/net/tun`, iGPU, bind mounts from the HDD), and a small helper on the Proxmox host
-(`lunchbox-host`) takes and restores the snapshots, because a container can't snapshot itself. Everything
-else (manifests, the updater, health checks, backup, reporting) is the same code. It's built after the
-`debian` target works (§11), and every update is tested on both (§10). Details are in §12, "Matt's home
-server".
+| Level | For | Runs as | Guarantee |
+|---|---|---|---|
+| **1. Family apps** | Immich, Nextcloud, Collabora, Homepage, extras | Docker, in `lunchbox.slice` | Protected memory and CPU priority (below) |
+| **2. Own apps** | Trusted things you build or run yourself: clown-car, small tools | Docker Compose in `/srv/apps/<name>/`, each in its own slice with hard limits | Can't take the family apps' memory, CPU priority or disk priority |
+| **3. Isolated VMs** | Anything **public-facing or untrusted**: the public demo, experiments | A KVM virtual machine (`lunchbox vm`) | Its own kernel, fixed resources, no way to reach the family apps, the LAN or the tailnet |
 
-**Why not Proxmox for sold boxes too?** It would work, and it would give `vzdump`, a web UI and room for
-more containers later. But for a box nobody will log in to: Proxmox's own updates are meant to be done by
-hand (`full-upgrade`, its kernels), which goes against unattended OS updates (requirement 7); Docker in an
-LXC is the setup Proxmox advises against, and its workarounds become something Lunchbox must keep working
-on every box; and it's one more layer to support remotely. A customer gets nothing from it.
+**How level 1 is protected.** The family apps' slice gets `MemoryMin` (memory the kernel won't take back
+from it for anyone else: 6 GB on a 16 GB box by default) and a high `CPUWeight` and `IOWeight`, so under
+contention they get the CPU and disk first. Every other container and VM must sit in a capped slice;
+`lunchbox status` reports anything that isn't, and the heartbeat reports memory pressure on the family
+apps (Linux's pressure stall figures), so Matt hears if something squeezes them.
 
-### Running your own apps alongside (both targets)
+**Level 2: own apps (clown-car).** `lunchbox apps add clown-car --cpus 4 --memory 8G` creates
+`/srv/apps/clown-car/` with a starter `compose.yml` already in its own slice, `apps-clown-car.slice`:
 
-More people self-host things they build or find, as Matt does with Wallet and clown-car. Lunchbox allows
-for that in two ways, and the rule in both is the same: **Lunchbox manages the family apps, never touches
-anything else, and guarantees the family apps their share of the machine.**
+- `MemoryMax` (hard cap: if clown-car goes over, the kernel kills clown-car, never a family app) and a
+  high OOM score, so it's first to go if memory ever runs short;
+- `AllowedCPUs` (only the cores given) and a low `CPUWeight`, so even on its own cores it gives way to the
+  family apps;
+- a low `IOWeight`, so loading a large model doesn't stall the databases.
 
-**1. On a plain Debian box: an "own apps" area.** For a few Docker apps next to the family ones.
+Lunchbox only ever stops, prunes or removes things labelled `lunchbox.app=…`, reserves the family apps'
+ports (`apps add` refuses them), and backs own apps up only if asked (`lunchbox apps backup <name> on`,
+with an optional `backup-hook.sh` for a database dump). Own apps aren't in Lunchbox's rollback snapshots
+or updates. On a sold box, Matt supports the family apps; own apps are the customer's own.
 
-- Own apps go in `/srv/apps/<name>/` as ordinary Compose projects. `lunchbox apps add <name>` creates the
-  folder with a starter `compose.yml`, and can publish a port with `tailscale serve` and add a Homepage
-  tile. Lunchbox doesn't install, update or roll back what's in there.
-- **Guaranteed resources:** the family apps run in a systemd slice `lunchbox.slice` with guaranteed memory
-  (`MemoryMin`) and a higher CPU weight; own apps run in `apps.slice` with a memory ceiling
-  (`MemoryMax`, about a third of RAM by default) and lower CPU weight. Compose's `cgroup_parent` puts
-  containers in the right slice; `lunchbox apps add` writes it into the starter file, and `lunchbox status`
-  warns about any container that isn't in a slice. That's the same protection Proxmox's container limits
-  give Matt's server, without Proxmox.
-- **Lunchbox keeps out of their way:** it only stops, prunes or removes containers, images, networks and
-  volumes labelled `lunchbox.app=…`; ports the family apps and extras use are listed and reserved, and
-  `apps add` refuses those; own apps' data isn't in the rollback snapshots.
-- **Backup:** own apps aren't backed up unless asked. `lunchbox apps backup <name> on` adds
-  `/srv/apps/<name>/data` to the nightly B2 sync, after running the app's own `backup-hook.sh` if it has
-  one (for a database dump).
-- **On a sold box:** Matt supports the family apps; own apps are the customer's own, and the support
-  panel says which is which.
+**The honest limit of level 2: memory bandwidth.** An LLM generating text uses all the memory bandwidth it
+can get, and desktop Intel chips like the i7-9700 can't cap that per app (only server chips can). Limiting
+clown-car to some cores reduces it, but while it's generating, the family apps can be somewhat slower;
+they can't be starved or crashed. If that ever matters, run clown-car's heavy jobs at night, like Immich's.
+Also, on 16 GB there isn't much room for a useful model next to the family apps; clown-car's planned
+upgrade to 64 GB fixes that.
 
-**2. On Proxmox: separate containers or VMs.** For people who want real separation (different systems,
-experiments, things kept off the family tailnet), like Matt's server. That's the `proxmox-lxc` target:
-Lunchbox in its own LXC, and anything else in other LXCs or VMs, each with its own limits and backups.
-So `proxmox-lxc` isn't just for Matt's server: it's the route for anyone who wants to split things up.
-Later, the installer could also set up the Proxmox host itself unattended (Proxmox has an automated
-installer with an answer file), so this route is one run from bare hardware too (question E).
+**Level 3: isolated VMs (the public demo).** `lunchbox vm add demo --cpus 2 --memory 2G --disk 20G` creates
+a Debian VM with libvirt and KVM (the same technology Proxmox uses), set up so that:
+
+- **Resources are fixed:** its memory is allocated up front and capped, its vCPUs are pinned to given cores
+  with a low weight, and its disk has I/O limits. It lives in `vms.slice`, under the same caps as level 2.
+- **The network is walled off:** it sits on its own NAT network. A firewall (nftables) on the host lets it
+  reach the internet only: not the LAN, not the host, not the host's Tailscale, not the family apps'
+  ports. Nothing from outside reaches it except through a **Cloudflare Tunnel running inside the VM**, so
+  no router ports are opened and the host never takes public traffic.
+- **Nothing is shared:** no shared folders, no Docker socket, no access to the HDD. Its disk is a file on
+  the SSD, away from the family data.
+- **It's not in the family's tailnet** and not in Lunchbox's updates, snapshots or B2 backup.
+
+**The honest limit of level 3:** a VM shares the physical machine, so the guarantee is as strong as KVM's
+own isolation. That's what cloud providers rely on to separate customers, and escapes are rare and
+quickly patched (the host's kernel gets security updates automatically, §5). It's the strongest isolation
+short of a **separate machine**, which is the only absolute guarantee. For a public demo of your own code,
+a VM is a sensible line; if a demo ever handles anything sensitive or draws real traffic, move it to a
+cheap separate box or a small cloud VPS.
 
 **Why Debian and not Ubuntu (which CT 100 uses):** there are no snaps, it's smaller, the release cycle is
 slow and predictable (security support for trixie until about 2028, LTS to about 2030), and the
@@ -145,7 +152,7 @@ the Compose plugin comes from Docker's repo.
 | SSD: `/` | ext4 | Debian, `/opt/lunchbox` (the scripts, one folder per release) |
 | SSD: `/srv/lunchbox/state` | **Btrfs**, subvolume `@state` | Postgres for Immich, MariaDB for Nextcloud, Redis, Nextcloud `html/` and config, rendered compose files and `.env`s |
 | SSD: `/srv/lunchbox/snapshots` | Btrfs, same filesystem | Read-only snapshots of `@state` (pre-update and nightly; keep the last 5) |
-| Data disk: `/srv/lunchbox/data` | ext4 (or Btrfs) | `photos/` (Immich uploads), `files/` (Nextcloud data), `dumps/` (logical DB dumps), `hostconfig/` |
+| Data disk: `/srv/lunchbox/data` | ext4 (or Btrfs) | `photos/` (Immich uploads), `files/` (Nextcloud data), `dbdumps/` (logical DB dumps), `hostconfig/`, plus `music/`, `memos/`, `media/` for extras. The same folder names as the guides, so a guides-style server's B2 backup carries on without re-uploading |
 
 **Decided: every sold box has two disks**, an SSD for the system and app state and a CMR hard drive for
 data, the same split as the home server. The installer refuses to run without a second disk (DIY users
@@ -437,9 +444,8 @@ prepare   download the new Lunchbox release if it's pinned, verify, unpack to /o
             (most of the time spent, and most failures, happen here, before anything changes)
 for each app that changes (Lunchbox itself first, then Nextcloud, Collabora, Homepage, then Immich):
   1  stop        put Nextcloud in maintenance mode / pause Immich's jobs, then docker compose stop
-  2  rollback    logical dump to data/dumps/pre-update/<serial>/ (pg_dumpall, mariadb-dump)
+  2  rollback    logical dump to data/dbdumps/pre-update/<serial>/ (pg_dumpall, mariadb-dump)
      point       → btrfs snapshot -r @state → snapshots/pre-<serial>-<app>
-                   (proxmox-lxc: lunchbox-host runs `pct snapshot <ct> pre-<serial>-<app>`)
                  → record the current rendered compose and .env (they're in @state, so the snapshot has them)
   3  apply       render the new template with the pinned digests → docker compose up -d
   4  migrate     app-specific hooks (below), with a time limit per app
@@ -674,7 +680,7 @@ uploads), and that the apps are then on the internet, so 2FA in the apps becomes
 
 ## 8. Backup (unchanged in spirit from the guides)
 
-- **Nightly:** dump the databases to `data/dumps/` → take a Btrfs snapshot of `@state`, then copy it to
+- **Nightly:** dump the databases to `data/dbdumps/` → take a Btrfs snapshot of `@state`, then copy it to
   `data/state-copy/` (so app config goes off-site too) → `rclone sync` the data disk to `b2crypt:`, with
   the guides' excludes, `--bwlimit "07:00,2M 23:00,off"`, and 30 days of versions in a B2 lifecycle rule.
 - **The B2 account is the customer's own**, set up at handover by `lunchbox backup setup` (decided). It
@@ -697,7 +703,7 @@ uploads), and that the apps are then on the internet, so 2FA in the apps becomes
 - **Restore test:** `lunchbox backup --verify` monthly, a small `rclone check --download` sample plus
   reading back the latest dump. The result goes in the heartbeat.
 - **Rebuild:** `lunchbox restore` on a freshly installed box: rclone conf from the handover sheet → pull
-  `dumps/` and `state-copy/` → restore the databases → pull the photos and files → `occ files:scan`. This
+  `dbdumps/` and `state-copy/` → restore the databases → pull the photos and files → `occ files:scan`. This
   matches *Rebuild and Recovery* §5, with the steps scripted.
 
 ---
@@ -723,6 +729,8 @@ lunchbox/
 │   ├── collabora/           compose template, health check (joined to Nextcloud on the `office` network)
 │   ├── homepage/            compose template and config (widgets use read-only keys, as in the guides)
 │   ├── navidrome/  memos/  jellyfin/   optional extras: same shape, plus enable.sh and disable.sh
+├── apps-own/               `lunchbox apps` (own apps: starter compose, slices, backup hooks)
+├── vm/                      `lunchbox vm` (isolated KVM VMs: libvirt templates, nftables rules)
 ├── panel/                   the support panel (Python standard library only): status, support on/off, release
 ├── system/                  systemd units and timers (update, heartbeat, backup, firstboot),
 │                            unattended-upgrades config, daemon.json, sysctl, journald limits
@@ -772,7 +780,7 @@ domains and fails if there are any.
 | VM: failure | Before each release | (a) an image digest that doesn't exist → fails in `prepare`, nothing touched. (b) a health check made to fail (a template that breaks the app) → rolled back, data intact, report says so. (c) **power off the VM mid-migration** → on boot, rolled back automatically. (d) a tampered or replayed manifest served → ignored. (e) the disk nearly full → refused in `check` |
 | VM: majors | When a manifest crosses one | Nextcloud N → N+1; an Immich release with a template change or migration hook, run against the seeded data |
 | VM: backup | Before each release | Backup to a **local S3 (MinIO) in a container** standing in for B2 (same rclone crypt setup), then `lunchbox restore` onto a second fresh VM → counts and checksums match |
-| VM: `proxmox-lxc` | Before each release | Proxmox VE installed in a test VM (LXCs need no nested virtualisation), a guides-style Debian 13 LXC, then the install, update and failure scenarios again, with rollback through `pct snapshot`. Plus `lunchbox import` from a guides-style CT with seeded data |
+| VM: isolation | Before each release | (a) A memory hog and a CPU burner as own apps → they're capped or killed, the family apps stay healthy and keep their memory. (b) An isolated VM tries to reach the LAN, the host, the host's Tailscale address and the family apps' ports → all blocked; the internet works. (c) An unlabelled own container survives a Lunchbox update and image prune untouched. (d) `lunchbox import` from a guides-style container with seeded data |
 | VM: extras | Before each release | Enable each extra on an installed box, update with all of them enabled, disable one and check its data is still there, enable it again |
 | VM: reboot and OS updates | Before each release | Run unattended-upgrades by hand, reboot, everything comes back, the heartbeat shows the reboot |
 | Tailscale | Manual, at the spike and when Tailscale changes | A test tailnet with an ephemeral tagged key: join, `serve`, move the box to a second test tailnet with `logout` / `up`, share it back, SSH over the share |
@@ -790,17 +798,19 @@ server on the host. A test VM is given that public key, never the real one.
 ## 11. Build order (after review)
 
 1. **Spike, about a day:** Debian 13 VM; Docker from Debian's packages with Immich's compose; Btrfs
-   snapshot and rollback of a migrated Immich database; `pct snapshot` on an LXC with bind mounts; the
+   snapshot and rollback of a migrated Immich database; slice limits under load; an isolated libvirt VM; the
    Tailscale questions (§7, and the GitHub-org sign-up). Findings go back into this document.
 2. The `lib/` core with unit tests: manifest verification, journal, snapshot.
 3. `lunchbox install` for Immich, Nextcloud, Collabora and Homepage on the `debian` target; VM install tests.
 4. The updater with rollback; VM update and failure tests.
 5. Backup (`backup setup`) and restore; heartbeat and reporting.
 6. Optional extras (`enable` / `disable`): Navidrome, Memos, Jellyfin.
-7. The `proxmox-lxc` target, `lunchbox-host` and `lunchbox import` (including the extras' data).
+7. Own apps (`lunchbox apps`), isolated VMs (`lunchbox vm`) and `lunchbox import` from a guides-style server (including the extras' data).
 8. Installer ISO, handover, support panel and `release`, `tools/` (make, sign, promote, new-box).
-9. **Rollout:** move Matt's family server onto Lunchbox (the canary); build the brother's OptiPlex and
-   burn it in at Matt's on the canary channel; hand it over as the pilot.
+9. **Rollout:** move Matt's server onto Lunchbox (the canary; §12); build the brother's OptiPlex and burn
+   it in at Matt's on the canary channel; hand it over as the pilot.
+10. **Once the first release is public:** add a note to the start of the Family Cloud guides recommending
+    Lunchbox for an automatic install, and saying the guides still apply for a hands-on build (§12).
 
 ---
 
@@ -823,41 +833,47 @@ server on the host. A test VM is given that public key, never the real one.
 |---|---|---|
 | Q1 | Support tailnet | A **new GitHub organisation just for Lunchbox** owns the tailnet and the repos (§7). Replaces the first review's "GitHub organisation for the business" |
 | A | Hardware | **Refurbished OptiPlex towers or similar**: SSD + 3.5" CMR HDD, 16 GB+ (§2) |
-| Q4 | Matt's home server | Stays on Proxmox: Lunchbox gets a **`proxmox-lxc` target** (§2), so no VM is needed. See below |
+| Q4 | Matt's home server | Stays on Proxmox with a `proxmox-lxc` target. **Superseded at the sixth review:** plain Debian everywhere |
 
-### Matt's home server: VM versus LXC, and the move
+### Matt's server: the move to plain Debian (decided at the sixth review)
 
-**Would a VM use more RAM and run slower?** Slightly more RAM, yes: about 0.5–1 GB for its own kernel and
-Debian, and its memory is set aside rather than shared. Slower, only in theory: a few percent with KVM,
-which you wouldn't notice in Immich or Nextcloud. The real cost of a VM is setup: the hard drive and the
-iGPU have to be handed to it whole. That's why the plan is now to stay with an LXC on your server.
+CT 101 is retired and CT 102 was never set up, so only CT 100 moves. The photos and files stay where they
+are on the HDD; only the SSD changes.
 
-**Bare metal** (sold boxes) is lighter than either, as there's no Proxmox underneath.
+1. **Before:** update CT 100's Immich and Nextcloud to the versions in the first manifest; check last
+   night's B2 sync finished; take fresh database dumps and a `vzdump` of CT 100 onto the HDD.
+2. **Fit a new SSD and keep the current one in a drawer, untouched** (recommended: a 256–512 GB NVMe is
+   cheap). That's the fallback: swap it back and the server is exactly as it was, Proxmox and all.
+3. **Install from the Lunchbox USB stick** like any box. The installer finds the HDD already has data and
+   **never formats a disk that holds a filesystem** unless told to with a typed confirmation, so it mounts
+   it as the data disk as it is.
+4. **`lunchbox import --from-guides`:** moves the guides' folders into Lunchbox's layout on the same disk
+   (a rename, so it's instant), changes file ownership from the LXC's shifted IDs (100000, 100033) to the
+   normal ones, restores the Immich and Nextcloud databases from the dumps, and takes Nextcloud's
+   `config.php` secrets (`instanceid`, `passwordsalt`, `secret`) out of CT 100's backup. Navidrome and
+   Memos come across the same way.
+5. **Same B2 backup, no re-upload:** `lunchbox backup setup --existing` takes the current `rclone.conf`.
+   Lunchbox's data folders keep the guides' names (`photos`, `files`, `music`, `memos`, `dbdumps`), so the
+   nightly sync carries on where it left off instead of uploading everything again.
+6. **Tailscale:** handover moves the box into your family tailnet (as for a customer) and you share it to
+   the support tailnet. Remove the old `svr` and `family-cloud` machines, and the box takes the name
+   `family-cloud`, so every phone's addresses stay the same.
+7. **Afterwards:** Proxmox's email alerts are replaced by the heartbeat; the old `vzdump` files on the HDD
+   can go after a month.
 
-**How the move works with the `proxmox-lxc` target:** much easier than the VM plan, because the photos and
-files **don't move at all**.
+About a day of hands-on work; plan a weekend so there's time to check everything. If anything goes wrong,
+swap the old SSD back. Anything uploaded since the move is on the HDD, and the phones re-upload what the
+old databases don't know about.
 
-1. Create a new Debian 13 LXC (say CT 103), set up like CT 100, with **the same bind mounts** to
-   `/mnt/pve/data/photos` and `files`.
-2. Install Lunchbox in it with your family tailnet in `box.env` (not the support tailnet).
-3. `lunchbox import`: stop CT 100's apps, dump the databases, restore them into CT 103, carry over
-   Nextcloud's `config.php` secrets (`instanceid`, `passwordsalt`, `secret`), and check versions match
-   the manifest (update CT 100 first if needed). File ownership and paths are already right, since both
-   are LXCs on the same host.
-4. Rename CT 100's Tailscale node, give CT 103 the `family-cloud` name, so the phones' addresses don't
-   change.
-5. Keep CT 100 stopped for a month as the fallback. **Never run both at once**: they'd be writing to the
-   same folders.
-
-About an evening, with no overnight copy. `import` also brings over the extras you use (Navidrome's
-database, Memos' data), enabling them in CT 103 first.
+**clown-car** gets re-planned around this when its next stage starts: an own app with its own cores and
+memory cap (§2, level 2), instead of CT 102. **The public demo** goes in an isolated VM (level 3).
 
 ### Decided at the third review (19 Dec 2026)
 
 | # | Question | Decision |
 |---|---|---|
 | A2 | Storage | **4 TB standard, 2 TB for a smaller household** (§2) |
-| B1, B3 | Canary and pilot | **Canary: Matt's family server** (`proxmox-lxc`), as in the original requirement. **Pilot: the brother's box**, the first OptiPlex bought, on the `debian` target. It burns in at Matt's on the canary channel before handover (§10). No separate canary OptiPlex |
+| B1, B3 | Canary and pilot | **Canary: Matt's family server**, as in the original requirement. **Pilot: the brother's box**, the first OptiPlex bought, on the `debian` target. It burns in at Matt's on the canary channel before handover (§10). No separate canary OptiPlex |
 | B2 | Extras | **Navidrome, Memos and Jellyfin are optional extras** in Lunchbox, chosen at install or turned on and off later (§3) |
 | C | Support off / release | **Two separate functions**: off pauses Matt's access (still updated); release leaves support (§7) |
 
@@ -877,16 +893,20 @@ database, Memos' data), enabling them in CT 103 first.
 
 | # | Question | Outcome |
 |---|---|---|
-| Own apps | People running their own apps alongside | Supported on both targets: an "own apps" area with guaranteed resources for the family apps on plain Debian, and separate containers on Proxmox (§2, "Running your own apps alongside") |
+| Own apps | People running their own apps alongside | Supported. Since the sixth review: three isolation levels on plain Debian (§2, "Running your own things alongside") |
 | Leaving support | Doesn't moving tailnets mean reconfiguring every device? | Yes, so the design is **reversed**: the box lives in the customer's tailnet from handover and is shared *to* Matt. Leaving support is removing the share; no device changes (§7) |
+
+
+### Decided at the sixth review (19 Dec 2026)
+
+| # | Question | Decision |
+|---|---|---|
+| D, E | Proxmox | **Plain Debian on every box, Matt's server included**, so Matt gets the same automation as customers and his server is a true canary. No Proxmox target; DIY Proxmox users run Lunchbox in a Debian VM (§2) |
+| | Isolation | **Three levels** (§2): family apps protected; own apps (clown-car) in capped slices that can't take what the family apps need; anything public-facing (the demo) in an isolated KVM VM with no route to the family apps, the LAN or the tailnet |
+| | The move | CT 100 moves to plain Debian on a new SSD, with the old SSD kept as the fallback; data stays on the HDD, the B2 backup carries on (above) |
+| | Guides | **Kept as they are**, with a note at the start recommending Lunchbox for an automatic install and saying the guides still apply for a hands-on build. Added once Lunchbox's first release is public, since pushing the guides publishes the website (§11, step 10) |
 
 ### Still open
 
-- **D. Your own server: keep Proxmox?** Recommended, and the own-apps question makes the case stronger:
-  `proxmox-lxc` is now the route for anyone who wants things split into separate containers, not just
-  your server, so it gets built either way. Your server keeps Wallet, clown-car and the dev LXC as they
-  are. OK to settle on that?
-- **E. A Proxmox option for sold boxes?** For customers who want to run their own containers, the
-  installer could later set up Proxmox itself unattended (its automated installer), then Lunchbox in an
-  LXC. Recommended: not for the first boxes. Start with plain Debian and its own-apps area, and offer a
-  Proxmox box once the `proxmox-lxc` target has run on your server for a while. Agree?
+- Nothing in the design. Waiting on: the GitHub org for the support tailnet, and the go-ahead to start the
+  spike.
