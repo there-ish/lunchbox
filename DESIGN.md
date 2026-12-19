@@ -609,7 +609,7 @@ A tailnet is tied for good to the identity it was created with (the home notes a
 GitHub-login tailnet can't be moved to another login, and renaming that login locks the admin console
 until Tailscale support fixes it). So the support tailnet shouldn't belong to Matt's personal account.
 
-**Decided: a new GitHub organisation used only as the support tailnet's identity.** Matt creates and owns
+**Decided: a new GitHub organisation, `lunchbox-support`, used only as the support tailnet's identity.** Matt creates and owns
 it; it holds no repos. The Lunchbox repo stays with there-ish, like the other there-ish repos.
 
 - **Why a separate org rather than the `there-ish` one:** it can be made today, without waiting for the
@@ -908,5 +908,5 @@ memory cap (§2, level 2), instead of CT 102. **The public demo** goes in an iso
 
 ### Still open
 
-- Nothing in the design. Waiting on: the GitHub org for the support tailnet, and the go-ahead to start the
-  spike.
+- Nothing in the design. The support tailnet's GitHub org is `lunchbox-support`. Waiting on: Matt
+  creating it, and the go-ahead to start the spike.
