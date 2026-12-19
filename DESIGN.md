@@ -1,6 +1,6 @@
 # Lunchbox: design
 
-**Status:** draft, revised after Matt's second review (19 Dec 2026). Nothing is built yet. Decisions so far
+**Status:** draft, revised after Matt's third review (19 Dec 2026). Nothing is built yet. Decisions so far
 and the remaining questions are in §12.
 
 Lunchbox turns a bare PC into a **Family Cloud** box (Nextcloud and Immich, reached over Tailscale,
@@ -25,7 +25,7 @@ up one major version at a time.
 |---|---|---|
 | Base | Proxmox host with an Ubuntu 24.04 unprivileged LXC (CT 100), Docker inside it | **Debian 13 on bare metal, Docker Compose** (§2); a `proxmox-lxc` target for Matt's server and guide readers |
 | Disks | Proxmox and the containers on the SSD; photos, files, dumps and backups on the HDD | Two disks, as now: system and app state on the SSD (Btrfs); photos, files and dumps on the HDD |
-| Apps | Immich, Nextcloud with MariaDB, Redis and cron, Collabora, Homepage, extras | v1: Immich, Nextcloud (Calendar and Contacts), Collabora, Homepage. Extras later |
+| Apps | Immich, Nextcloud with MariaDB, Redis and cron, Collabora, Homepage, extras | Immich, Nextcloud (Calendar and Contacts), Collabora, Homepage; Navidrome, Memos and Jellyfin as optional extras |
 | Versions | Immich pinned by hand; Nextcloud pinned to its major; the rest `latest` | Every image pinned **by digest** in a signed manifest |
 | Updates | Monthly, by hand, following *Maintenance* | Scheduled, automatic, from a signed manifest, with automatic rollback |
 | Rollback point | `vzdump` snapshot of the whole container | Btrfs snapshot of the app-state volume plus logical DB dumps (§5) |
@@ -51,8 +51,7 @@ up one major version at a time.
 - **unattended-upgrades is native to Debian.** Proxmox hosts are meant to be upgraded by hand
   (`apt full-upgrade`, PVE kernels, the no-subscription repo and its nag), which goes against
   requirement 7.
-- **Mini PCs are small.** An N100/N150 with 16 GB doesn't have room to spare for a hypervisor, and a
-  customer will never use one.
+- **A customer never uses a hypervisor**, so its memory and upkeep buy them nothing.
 - **DIY users can follow it.** "Install Debian, run this" is easier to explain and support than Proxmox.
 
 **What Proxmox gives that Debian doesn't, and the replacement:**
@@ -69,6 +68,16 @@ up one major version at a time.
 |---|---|---|
 | `debian` | **Sold boxes**, DIY on a spare PC | Btrfs `@state` volume on the SSD, Btrfs snapshots |
 | `proxmox-lxc` | **Matt's home server**, guide readers who already run Proxmox | The LXC's root disk on `local-lvm`, rollback point taken with `pct snapshot` on the host |
+
+What runs on what (Proxmox and LXC appear **only** on Matt's server, because Proxmox is already there):
+
+```
+Sold box (debian)                       Matt's server (proxmox-lxc)
+OptiPlex                                OptiPlex
+└─ Debian 13                            └─ Proxmox VE (already installed, stays)
+   └─ Docker: Immich, Nextcloud, …         └─ LXC running Debian 13
+                                              └─ Docker: Immich, Nextcloud, …
+```
 
 In `proxmox-lxc`, Lunchbox runs inside a Debian 13 LXC set up the way the guides set up CT 100 (nesting,
 keyctl, `/dev/net/tun`, iGPU, bind mounts from the HDD), and a small helper on the Proxmox host
@@ -121,6 +130,10 @@ Immich's video. What that means for Lunchbox:
 - **BIOS settings** that matter (from the guides, 4.2): power on after a power cut, SATA in AHCI mode,
   boot order. They go on the build checklist for each box; on Dells, `cctk` (Dell Command | Configure) can
   set them from Linux, which the installer can use where it's present.
+- **Data drive size:** 4 TB as standard, 2 TB for a smaller household (decided). The installer accepts
+  anything from 1 TB. The heartbeat warns at 80% full and fails at 90%, so Matt hears well before a
+  family runs out. The tower's second bay leaves room for a bigger drive later; moving to it
+  (`lunchbox data move`) is a later feature.
 - **Used hard drives:** check before use as in the guides (1.3), plus the burn-in's long SMART test (§10).
   New CMR drives are the safer default for customers' photos.
 
@@ -194,6 +207,28 @@ hard-won lesson), shares the box to their Tailscale account (§7), sets the supp
 and the rclone recovery passwords. If the customer would rather choose passwords
 later, Immich users get its "must change password at first login" flag, and Nextcloud users get a one-off
 password-reset link.
+
+### Optional extras (decided)
+
+Navidrome (music), Memos (notes) and Jellyfin (films), as in the guides' *Optional Extras* A, B and D.
+They're off unless asked for, and can be turned on or off at any time:
+
+- **At install:** `EXTRAS="navidrome memos"` in `box.env`.
+- **Later:** `lunchbox enable jellyfin`, `lunchbox disable memos` (run by Matt with support on, or by a DIY
+  user). A switch for them in the support panel can come later.
+
+`enable` creates the app's folders on the HDD (`music/`, `memos/`, `media/`), installs the version the
+box's current manifest pins, publishes its port with `tailscale serve` (8444, 8445, 8447, as in the
+guides), adds its Homepage tile, and adds it to the nightly dumps, backup, health checks and heartbeat
+(Jellyfin's `media/_incoming` stays out of the backup, as in the guides). It's idempotent like
+`install`. `disable` stops it and removes its port and tile, but **keeps its data**; deleting the data
+needs `--delete-data` and a typed confirmation.
+
+Every manifest pins **every** extra, enabled anywhere or not, so a box can turn one on at any time and
+get the same tested version as everyone else. The updater only updates the apps a box has enabled, using
+the same transaction as the core apps (§5). "Every box identical" becomes "identical for the same set of
+extras": the fingerprint includes the list. Memos gets the same care as Immich in the release notes (the
+guides note its phone apps sometimes lag behind).
 
 ---
 
@@ -593,7 +628,8 @@ lunchbox/
 │   │   ├── health.sh  dump.sh  restore.sh  init.sh (admin, settings, storage template)
 │   ├── nextcloud/           the same, plus occ helpers and pinned app installs
 │   ├── collabora/           compose template, health check (joined to Nextcloud on the `office` network)
-│   └── homepage/            compose template and config (widgets use read-only keys, as in the guides)
+│   ├── homepage/            compose template and config (widgets use read-only keys, as in the guides)
+│   ├── navidrome/  memos/  jellyfin/   optional extras: same shape, plus enable.sh and disable.sh
 ├── panel/                   the support panel (Python standard library only): status, support on/off, release
 ├── system/                  systemd units and timers (update, heartbeat, backup, firstboot),
 │                            unattended-upgrades config, daemon.json, sysctl, journald limits
@@ -643,12 +679,14 @@ domains and fails if there are any.
 | VM: majors | When a manifest crosses one | Nextcloud N → N+1; an Immich release with a template change or migration hook, run against the seeded data |
 | VM: backup | Before each release | Backup to a **local S3 (MinIO) in a container** standing in for B2 (same rclone crypt setup), then `lunchbox restore` onto a second fresh VM → counts and checksums match |
 | VM: `proxmox-lxc` | Before each release | Proxmox VE installed in a test VM (LXCs need no nested virtualisation), a guides-style Debian 13 LXC, then the install, update and failure scenarios again, with rollback through `pct snapshot`. Plus `lunchbox import` from a guides-style CT with seeded data |
+| VM: extras | Before each release | Enable each extra on an installed box, update with all of them enabled, disable one and check its data is still there, enable it again |
 | VM: reboot and OS updates | Before each release | Run unattended-upgrades by hand, reboot, everything comes back, the heartbeat shows the reboot |
 | Tailscale | Manual, at the spike and when Tailscale changes | A test tailnet with an ephemeral tagged key: join, `serve`, share to a second test account |
 | Hardware | Every sold box, before it ships | Install from USB on the real box, SMART checks on both disks, a 24-hour burn-in with the heartbeat green, restore test, handover sheet printed |
 
-The canary box (Matt's) and the pilot box (his brother's) are the last layer: real data, real phones, a
-real quarterly upgrade, before stable gets it.
+The canary (Matt's family server) and the pilot (his brother's box) are the last layer: real data, real
+phones, a real quarterly upgrade, before stable gets it. The brother's box spends its burn-in weeks at
+Matt's house on the canary channel, so the `debian` target gets real canary time before it's handed over.
 
 Manifests in the tests are signed with a **test key** in `tests/fixtures/`, served from a local HTTP
 server on the host. A test VM is given that public key, never the real one.
@@ -658,15 +696,17 @@ server on the host. A test VM is given that public key, never the real one.
 ## 11. Build order (after review)
 
 1. **Spike, about a day:** Debian 13 VM; Docker from Debian's packages with Immich's compose; Btrfs
-   snapshot and rollback of a migrated Immich database; the three Tailscale sharing questions (§7).
-   Findings go back into this document.
+   snapshot and rollback of a migrated Immich database; `pct snapshot` on an LXC with bind mounts; the
+   Tailscale questions (§7, and the GitHub-org sign-up). Findings go back into this document.
 2. The `lib/` core with unit tests: manifest verification, journal, snapshot.
-3. `lunchbox install` for Immich, Nextcloud, Collabora and Homepage on DIY Debian; VM install tests.
+3. `lunchbox install` for Immich, Nextcloud, Collabora and Homepage on the `debian` target; VM install tests.
 4. The updater with rollback; VM update and failure tests.
 5. Backup (`backup setup`) and restore; heartbeat and reporting.
-6. Installer ISO, handover, support panel and `release`, `tools/` (make, sign, promote, new-box).
-7. The canary OptiPlex (`debian` target); then pilot.
-8. The `proxmox-lxc` target, `lunchbox-host` and `lunchbox import`; then Matt's family server (§12).
+6. Optional extras (`enable` / `disable`): Navidrome, Memos, Jellyfin.
+7. The `proxmox-lxc` target, `lunchbox-host` and `lunchbox import` (including the extras' data).
+8. Installer ISO, handover, support panel and `release`, `tools/` (make, sign, promote, new-box).
+9. **Rollout:** move Matt's family server onto Lunchbox (the canary); build the brother's OptiPlex and
+   burn it in at Matt's on the canary channel; hand it over as the pilot.
 
 ---
 
@@ -688,7 +728,7 @@ server on the host. A test VM is given that public key, never the real one.
 | # | Question | Decision |
 |---|---|---|
 | Q1 | Support tailnet | A **new GitHub organisation just for Lunchbox** owns the tailnet and the repos (§7). Replaces the first review's "GitHub organisation for the business" |
-| A | Hardware | **Refurbished OptiPlex towers or similar**: SSD + 3.5" CMR HDD, 16 GB+ (§2). Storage size per box still open |
+| A | Hardware | **Refurbished OptiPlex towers or similar**: SSD + 3.5" CMR HDD, 16 GB+ (§2) |
 | Q4 | Matt's home server | Stays on Proxmox: Lunchbox gets a **`proxmox-lxc` target** (§2), so no VM is needed. See below |
 
 ### Matt's home server: VM versus LXC, and the move
@@ -715,30 +755,20 @@ files **don't move at all**.
 5. Keep CT 100 stopped for a month as the fallback. **Never run both at once**: they'd be writing to the
    same folders.
 
-About an evening, with no overnight copy. Navidrome, Memos and the other extras stay in CT 100 until
-Lunchbox covers them, so either keep CT 100 running for those with only Immich and Nextcloud stopped, or
-move them by hand (question B2 below).
+About an evening, with no overnight copy. `import` also brings over the extras you use (Navidrome's
+database, Memos' data), enabling them in CT 103 first.
 
-**Canary and pilot, now that there are two targets.** The canary should run what customers run. So:
+### Decided at the third review (19 Dec 2026)
 
-- **Canary:** the first refurbished OptiPlex, on the `debian` target, kept at your house with a copy of
-  your databases and a sample of photos. It's also the demo unit and a spare.
-- **Your family server:** on the `proxmox-lxc` target, following the canary a few days later (it's
-  your real data, so it goes after the canary, not first).
-- **Pilot (your brother's):** whichever target his server is; question B1.
+| # | Question | Decision |
+|---|---|---|
+| A2 | Storage | **4 TB standard, 2 TB for a smaller household** (§2) |
+| B1, B3 | Canary and pilot | **Canary: Matt's family server** (`proxmox-lxc`), as in the original requirement. **Pilot: the brother's box**, the first OptiPlex bought, on the `debian` target. It burns in at Matt's on the canary channel before handover (§10). No separate canary OptiPlex |
+| B2 | Extras | **Navidrome, Memos and Jellyfin are optional extras** in Lunchbox, chosen at install or turned on and off later (§3) |
+| C | Support off / release | **Two separate functions**: off pauses Matt's access (still updated); release leaves support (§7) |
 
 ### Still open
 
-- **A2. Storage in the standard box:** 4 TB, or bigger? (B2 costs the customer about US$7 per TB per
-  month for what they actually store, not for the drive size.)
-- **B1. Your brother's server:** is it a guides-style Proxmox box (then pilot tests `proxmox-lxc`), or will
-  he get a bare-metal box (then pilot tests `debian`)?
-- **B2. Your extras** (Navidrome, Memos, and later Jellyfin): add them to Lunchbox as optional apps, or
-  leave them in CT 100, managed by hand as now?
-- **B3. A first OptiPlex as canary** (and demo unit), as above, rather than a VM?
-- **C. Support "off" versus "release":** are you happy for these to be two steps (off = pause your access,
-  still updated; release = leave there-ish support, optionally still updated), rather than off meaning
-  "leave"?
 - **Q2. Manifest repo:** a separate public `lunchbox-channels` repo (recommended), or a `manifests/`
   folder in this repo?
 - **Q5. Cadence versus Immich's phone app:** the box applies any newer manifest on its channel, with
