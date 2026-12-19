@@ -1,6 +1,6 @@
 # Lunchbox: design
 
-**Status:** draft, revised after Matt's third review (19 Dec 2026). Nothing is built yet. Decisions so far
+**Status:** draft, revised after Matt's fourth review (19 Dec 2026). Nothing is built yet. Decisions so far
 and the remaining questions are in §12.
 
 Lunchbox turns a bare PC into a **Family Cloud** box (Nextcloud and Immich, reached over Tailscale,
@@ -96,12 +96,14 @@ on every box; and it's one more layer to support remotely. A customer gets nothi
 slow and predictable (security support for trixie until about 2028, LTS to about 2030), and the
 `Debian-Security` origin is easy to give unattended-upgrades on its own.
 
-**Docker packages:** Debian's own `docker.io` and `docker-compose` packages, so Docker's security fixes come
-through `Debian-Security` and unattended-upgrades like everything else (requirement 7). The other option
-is Docker's apt repo, which is newer but brings outside updates that restart the daemon. Either way, set
-`"live-restore": true` in `daemon.json`, so containers keep running when the daemon restarts. **To check
-in the first spike:** that Debian 13's Docker and Compose versions handle Immich's compose file
-(`extends`, `healthcheck.start_interval`).
+**Docker packages (decided): Debian's own `docker.io` and `docker-compose`.** Speed and memory use are the
+same either way: it's the same Docker engine, and Docker's repo only gets you a newer version of it.
+Debian's packages win on upkeep: Docker's security fixes arrive through `Debian-Security` with everything
+else (requirement 7), without Docker's repo's more frequent upgrades that restart the daemon. Set
+`"live-restore": true` in `daemon.json` so containers keep running when the daemon restarts. **To check in
+the first spike:** that Debian 13's Docker and Compose handle Immich's compose file (`extends`,
+`healthcheck.start_interval`). If a future Immich compose file needs a newer Compose than Debian has, only
+the Compose plugin comes from Docker's repo.
 
 ### Disk layout
 
@@ -175,17 +177,28 @@ its data folder: snapshots still work, and write performance is like ext4's.
    `preseed.cfg` and the Lunchbox release tarball added, built by `installer/build-iso.sh`. Partitioning,
    user, SSH keys, locale and timezone are preseeded. `late_command` copies Lunchbox in and enables a
    one-time `lunchbox-firstboot.service`, which runs `lunchbox install` on first boot with network.
-   Per-box settings come from `box.env` on a small second partition of the USB stick (Q7). Plug in, power
-   on, walk away; when it's finished the box shows up in Healthchecks and in the tailnet.
+   **The USB stick is the same for every box** (decided): nothing on it is per-box. Plug in, power on,
+   walk away. The box installs, joins the support tailnet with the stick's key (below) as
+   `lunchbox-new-<serial number>`, and waits. Then, from the laptop, `tools/new-box.sh <that name>` gives
+   it its box ID and channel and creates its Healthchecks check, over Tailscale SSH, and the box finishes
+   setting itself up and starts reporting. The customer-specific parts (family members, Tailscale
+   sharing, B2) come at handover.
+
+   The stick's Tailscale key is **reusable, pre-approved, tagged `tag:lunchbox`, and expires after
+   90 days** (make a new stick then). The support tailnet's ACLs give `tag:lunchbox` no access to
+   anything, so a lost stick only lets someone add a box that can't reach anything; delete the key in the
+   Tailscale console if a stick goes missing. This is less work than a `box.env` file per box on the stick,
+   and it means one stick for every box.
 2. **DIY, on an existing Debian 13:** download a release tarball and its `.minisig`, check it with
-   `minisign -V`, then `sudo ./lunchbox install`. The README gives the commands.
+   `minisign -V`, write a `box.env` (from `box.env.example`), then `sudo ./lunchbox install`. The README
+   gives the commands.
 
 ### Every box identical
 
 - Software versions come only from the signed manifest the installer carries, so they're identical down to
   image digests.
-- The only per-box differences are in `/etc/lunchbox/box.env` (box ID, channel, Tailscale auth key, B2
-  bucket and key, report URL, timezone) and `/etc/lunchbox/secrets/` (generated passwords).
+- The only per-box differences are in `/etc/lunchbox/box.env` (box ID, channel, report URL, timezone,
+  enabled extras), `/etc/lunchbox/rclone.conf` (the customer's B2) and `/etc/lunchbox/secrets/` (generated passwords).
 - `lunchbox status --fingerprint` prints a hash of everything that should match (Lunchbox version,
   manifest serial, image digests, rendered config with secrets masked). The VM tests compare it between
   two installs.
@@ -197,7 +210,18 @@ its data folder: snapshots still work, and write performance is like ext4's.
 | Linux `lunchbox` user, Tailscale SSH | Matt (support) | Install | **Yes, technically:** root can read disks. Stated plainly in the handover notes. Only while the customer's support switch is on (§7) |
 | Immich admin `support@<box>` | Matt | Install, random password **that nobody keeps**. Matt resets it over SSH when he needs it (`lunchbox support-login`), so it's only usable while support is on | No. Immich's admin can't open other users' photos (it sees names, emails and storage use, and can reset passwords) |
 | Nextcloud admin `support` | Matt | Install, same as above | Not in the app. A Nextcloud admin can reset a user's password, which would give access; the privacy note says so |
-| Immich and Nextcloud users | Each family member | `lunchbox handover` | Their own |
+| Immich and Nextcloud users | Each family member | `lunchbox handover`, or later the support panel's **Add family member** | Their own |
+
+**Rule (decided): admin accounts are never used as everyday accounts, in every app.** Each app (Immich,
+Nextcloud, Collabora's admin console, Navidrome, Memos, Jellyfin) has one admin account, created at install
+with a random password nobody keeps, and no family member is ever made an admin. That keeps settings out
+of reach of accidental changes. Family members only ever get ordinary accounts.
+
+So adding someone later doesn't need anyone to be an admin: the support panel (§7) has **Add family
+member** and **Remove family member**, which create or disable the ordinary accounts in every enabled app
+through each app's admin API or `occ`, on the box itself. Matt can do the same over SSH while support is on.
+DIY boxes follow the same rule; a DIY owner who wants to change app settings uses
+`lunchbox admin-login <app>`, which sets a one-off admin password and prints it.
 
 `lunchbox handover` is run with the customer present (or over a call). It asks for each family member's
 name and email, and the customer types their own passwords (entered twice, never shown or logged). It
@@ -236,17 +260,24 @@ guides note its phone apps sometimes lag behind).
 
 ### Where manifests live
 
-A separate public repo, `there-ish/lunchbox-channels` (Q2), with one file per channel:
+In this repo (decided), in `channels/`, one file per channel:
 
 ```
-canary.json   canary.json.minisig
-pilot.json    pilot.json.minisig
-stable.json   stable.json.minisig
+channels/canary.json   channels/canary.json.minisig
+channels/pilot.json    channels/pilot.json.minisig
+channels/stable.json   channels/stable.json.minisig
 ```
 
-Boxes fetch from `raw.githubusercontent.com`. GitHub is just a file server here: a box trusts only the
-signature, so a compromised GitHub account can stop updates but can't push one. DIY users can point
-`MANIFEST_URL` and `MANIFEST_PUBKEY` at their own fork and key.
+The repo is public by the time the first box fetches from it. Boxes fetch from `raw.githubusercontent.com`
+on `main`. GitHub is just a file server here: a box trusts only the signature, so a compromised GitHub
+account can stop updates but can't push one, and code merged to `main` doesn't reach a box until a signed
+manifest points at a release of it. DIY users can point `MANIFEST_URL` and `MANIFEST_PUBKEY` at their own
+fork and key.
+
+**If the URL ever has to change** (the planned rename of the `there-ish` account, if the repo doesn't end
+up at the same address, or a move off GitHub), a signed manifest can carry `"manifest_url"`, and boxes
+switch to it after applying that manifest. A day or two of failed fetches during a move does no harm:
+boxes just keep their current versions.
 
 ### Format (schema 1)
 
@@ -351,9 +382,9 @@ appear in the report, but nothing changes on the box).
 ### Schedule
 
 - `lunchbox-update.timer` checks **daily**, at a random time in the box's maintenance window (02:00–05:00
-  local by default). The quarterly cadence (requirement 7) is a publishing policy; the box applies
+  local by default). **Decided:** the quarterly cadence (requirement 7) is Matt's publishing habit; the box applies
   whatever its channel has whenever it's newer. That way an urgent security release (or an Immich release
-  the phone apps need, Q5) can go out off-cycle with no change on the boxes.
+  the phone apps need) can go out off-cycle with no change on the boxes.
 - **Stable boxes spread out:** each stable box waits `hash(box_id) mod 7` days after it first sees a new
   manifest, so if a release is bad, a few boxes fail first instead of all at once.
 - Updates and the nightly backup share a lock, so they never run together.
@@ -448,15 +479,29 @@ Immich's migrations only go forward. Running an older image against a migrated d
 
 ## 6. Report-back
 
-### Recommendation: Healthchecks.io-style pings, the URL set per box
+### Decided: Healthchecks.io now, with a protocol that doesn't tie us to it
 
-Each box has **two checks** in Matt's Healthchecks.io account (the free plan covers 20; a paid plan or a
-self-hosted Healthchecks covers more, Q10):
+Two things that are easy to mix up:
 
-| Check | Pinged by | Period / grace | Says |
-|---|---|---|---|
-| `<box>-alive` | Daily heartbeat timer | 1 day / 1 day | Still alive. A missed ping alerts Matt (box off, network down, tailnet gone) |
-| `<box>-update` | The updater, when it applies a manifest | Manual, with `/start` and `/fail` | Updated OK, failed (rolled back), or failed and the rollback failed |
+- **The protocol:** a box makes a plain HTTPS request to its own URL: `…/<id>` for OK, `…/<id>/fail` for a
+  failure, with a small JSON body. Lunchbox only ever speaks this.
+- **The service** that receives the pings and emails Matt when one says "fail" **or doesn't arrive**. That
+  second part (noticing silence) is the bit that's work to build yourself.
+
+**Start with Healthchecks.io** (hosted, free for 20 checks): nothing to build or run. If it ever stops
+suiting (more boxes than the free plan, or wanting it all on there-ish's own setup), any of these takes
+the same pings, so moving is just a new URL per box (`lunchbox set report-url`, or in a signed manifest):
+
+| Later option | Work | Runs on |
+|---|---|---|
+| Healthchecks.io paid plan | None | Their servers |
+| Self-hosted Healthchecks (open source) | An evening; then keeping it updated | A small server that isn't one of the boxes or the home server, or a cheap VPS |
+| A Cloudflare Worker on there-ish.com that takes the same URLs, stores the last ping, runs a schedule to spot missing ones, and emails | A day or two to build | Cloudflare's free plan, where there-ish's sites already are |
+
+**One check per box** (not two, so the free plan covers 20 boxes). The daily heartbeat reports the worst
+of: the box is up, the backup is recent, and the last update worked. A failed update keeps the check
+failing every day until it's fixed, rather than one alert that the next heartbeat clears. Update
+results also go in the body.
 
 Each ping includes a small JSON body (Healthchecks keeps it with the ping), and it holds **nothing about
 the family's content**:
@@ -511,13 +556,11 @@ A tailnet is tied for good to the identity it was created with (the home notes a
 GitHub-login tailnet can't be moved to another login, and renaming that login locks the admin console
 until Tailscale support fixes it). So the support tailnet shouldn't belong to Matt's personal account.
 
-**Decided: a new GitHub organisation just for Lunchbox.** Matt creates it and owns it; the support tailnet
-is created through it, and the `lunchbox` and `lunchbox-channels` repos move into it.
+**Decided: a new GitHub organisation used only as the support tailnet's identity.** Matt creates and owns
+it; it holds no repos. The Lunchbox repo stays with there-ish, like the other there-ish repos.
 
-- **Why it beats using the `there-ish` org:** it can be made today, without waiting for the personal
-  account's rename, so the manifest URL baked into the first boxes is final from the start. It also keeps
-  Lunchbox (open-source code plus the support tailnet) separate from the rest of there-ish, so it could be
-  handed on alone some day, though that's "a future me problem".
+- **Why a separate org rather than the `there-ish` one:** it can be made today, without waiting for the
+  personal account's rename, and the tailnet never depends on what happens to the `there-ish` name.
 - **Pick the name once.** The tailnet follows the org's name, so renaming the org later would cause the
   same lock-out as renaming a personal account. Check the name is free on GitHub first.
 - **Not a second personal GitHub account:** an account is meant for one person, GitHub's terms limit
@@ -560,7 +603,7 @@ with the customer (or from the panel, with a typed confirmation) and:
 1. moves the box out of the support tailnet into the customer's own (`tailscale logout`, then
    `tailscale up`, which shows a sign-in link on the panel for the customer to open); the app addresses
    change to their tailnet's name, so the phone apps need the new address (the panel shows them);
-2. removes Matt's SSH keys for good, deletes the Healthchecks checks (or points reporting at the
+2. removes Matt's SSH keys for good, deletes the box's Healthchecks check (or points reporting at the
    customer's own URL, or turns it off), and turns the support switch off;
 3. asks: **keep getting signed updates** from the stable channel (recommended: it needs no access to
    the box), or stop updates and manage the box themselves from then on, like a DIY box.
@@ -633,10 +676,11 @@ lunchbox/
 ├── panel/                   the support panel (Python standard library only): status, support on/off, release
 ├── system/                  systemd units and timers (update, heartbeat, backup, firstboot),
 │                            unattended-upgrades config, daemon.json, sysctl, journald limits
+├── channels/                the signed manifests: canary, pilot and stable, each with its .minisig
 ├── keys/                    minisign public keys (primary and backup). Never secret keys
 ├── installer/               preseed.cfg, build-iso.sh, box.env.example
 ├── tools/                   For Matt's laptop: make-manifest.sh (resolve digests), sign.sh, promote.sh
-│                            (canary → pilot → stable), new-box.sh (box ID, Healthchecks checks, auth key, box.env)
+│                            (canary → pilot → stable), new-box.sh (box ID, channel, Healthchecks check, over Tailscale SSH)
 ├── docs/                    cloudflare-tunnel.md, handover.md (printed sheet template), support.md, privacy.md
 └── tests/
     ├── unit/                bats: manifest checks, version paths, journal and rollback logic with docker stubbed out
@@ -644,15 +688,15 @@ lunchbox/
     └── vm/                  run.sh, scenarios/*.sh, cloud-init and preseed for test VMs
 ```
 
-The manifests are in the separate `lunchbox-channels` repo (§4). Secret signing keys, Tailscale and
+The manifests are in `channels/` (§4). Secret signing keys, Tailscale and
 Healthchecks API tokens, and per-box `box.env` files never go in either repo; `tools/` reads them from
 `~/.config/lunchbox/` on Matt's laptop.
 
-**Rollout (requirement 5):** `tools/promote.sh pilot` copies the manifest that was applied on canary,
-changes `channel`, gives it a new serial, signs it and commits it. It **refuses** unless the canary box's
-`-update` check shows success for that content and the canary heartbeat has been green for at least 3 days
-since then. The same goes for stable, which needs pilot to have been green for at least 7 days. Both
-checks use the Healthchecks API.
+**Rollout (requirement 5):** `tools/promote.sh pilot` copies the manifest that was applied on canary into
+`channels/pilot.json`, changes `channel`, gives it a new serial, signs it and commits it. It **refuses**
+unless the canary box's latest heartbeat reports that manifest applied OK and its check has stayed green
+for at least 3 days since. The same goes for stable, which needs pilot to have been green for at least 7
+days. Both checks use the Healthchecks API.
 
 ---
 
@@ -767,17 +811,35 @@ database, Memos' data), enabling them in CT 103 first.
 | B2 | Extras | **Navidrome, Memos and Jellyfin are optional extras** in Lunchbox, chosen at install or turned on and off later (§3) |
 | C | Support off / release | **Two separate functions**: off pauses Matt's access (still updated); release leaves support (§7) |
 
+### Decided at the fourth review (19 Dec 2026)
+
+| # | Question | Decision |
+|---|---|---|
+| Q1 | Support tailnet | The new GitHub org is **only the tailnet's identity**; the Lunchbox repo stays with there-ish (§7). Replaces the second review's "repos move into it" |
+| Q2 | Manifest repo | **One repo:** the signed manifests live in `channels/` in this repo, which is public before the first box fetches from it (§4) |
+| Q5 | Cadence | Boxes apply any newer manifest on their channel; quarterly is Matt's publishing habit, with off-cycle releases for security fixes or when Immich's phone app needs a newer server (§5) |
+| Q7 | Per-box settings | **One identical USB stick for every box**; the box joins the support tailnet and Matt gives it its ID and channel from the laptop with `tools/new-box.sh` (§3). DIY users write a `box.env` |
+| Q10 | Report-back | **Healthchecks.io**, one check per box. Boxes speak the plain ping protocol, so a self-hosted Healthchecks or a Cloudflare Worker can replace it later by changing URLs (§6) |
+| Q13 | Admins | **App admin accounts are never everyday accounts, in any app**, and no family member is an admin. Family members are added and removed through the support panel (§3) |
+| Q14 | Docker | **Debian's `docker.io`**: same engine and speed, less upkeep (§2) |
+
 ### Still open
 
-- **Q2. Manifest repo:** a separate public `lunchbox-channels` repo (recommended), or a `manifests/`
-  folder in this repo?
-- **Q5. Cadence versus Immich's phone app:** the box applies any newer manifest on its channel, with
-  "quarterly" as your publishing habit and off-cycle releases when security or Immich's phone app need
-  one. OK?
-- **Q7. Per-box settings:** `box.env` on the installer USB, made by `tools/new-box.sh` (recommended)?
-- **Q10. Report-back service:** Healthchecks.io (free for 10 boxes at two checks each, then about US$20 a
-  month, or self-hosted)?
-- **Q13. Customer as app admin:** should one family member also be an Immich and Nextcloud admin (so they
-  can add people themselves), or does adding people go through the support panel or you?
-- **Q14. Docker packages:** Debian's `docker.io` (recommended) or Docker's own repo? Checked at the spike
-  either way.
+- **D. Proxmox or plain Debian on your own server?** For a box that only runs the family apps, plain
+  Debian is simpler, and that's why sold boxes use it. Your server isn't only that, which is the reason
+  to keep Proxmox there:
+  - **It hosts other projects:** CT 101 (Wallet), CT 102 (clown-car's local AI), and the planned dev LXC
+    kept off the family tailnet. Proxmox keeps each in its own container with its own CPU and memory
+    limit, so clown-car can never starve the family apps (its own notes make that a hard rule), and each
+    has its own backups and snapshots.
+  - **Changing means rebuilding the server:** reinstall the SSD with Debian, then rehome Wallet and
+    clown-car as Docker apps or services on the same system, with Docker or systemd limits instead of
+    container limits. Photos and files on the HDD survive, but it's a weekend, not an evening.
+  - **Guide readers run Proxmox**, so the `proxmox-lxc` target is useful beyond your server.
+
+  **What plain Debian on your server would gain:** Lunchbox would have one target instead of two. Build
+  step 7 and the `proxmox-lxc` test layer go away, and the canary runs exactly what customers run.
+
+  **My recommendation: keep Proxmox on your server**, because of the other projects. Choose plain Debian
+  only if you'd rather move Wallet and clown-car elsewhere (or onto the same Debian) to get the simpler,
+  single-target Lunchbox.
