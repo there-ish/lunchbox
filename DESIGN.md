@@ -113,16 +113,26 @@ Also, on 16 GB there isn't much room for a useful model next to the family apps;
 upgrade to 64 GB fixes that.
 
 **Level 3: isolated VMs (the public demo).** `lunchbox vm add demo --cpus 2 --memory 2G --disk 20G` creates
-a Debian VM with libvirt and KVM (the same technology Proxmox uses), set up so that:
+a Debian VM run by **plain QEMU/KVM inside a locked-down systemd service** (`lunchbox-vm@demo`), not
+libvirt (changed after the spike, §13). It's set up so that:
 
-- **Resources are fixed:** its memory is allocated up front and capped, its vCPUs are pinned to given cores
-  with a low weight, and its disk has I/O limits. It lives in `vms.slice`, under the same caps as level 2.
-- **The network is walled off:** it sits on its own NAT network. A firewall (nftables) on the host lets it
-  reach the internet only: not the LAN, not the host, not the host's Tailscale, not the family apps'
-  ports. Nothing from outside reaches it except through a **Cloudflare Tunnel running inside the VM**, so
-  no router ports are opened and the host never takes public traffic.
+- **Resources are fixed:** the VM's memory is set up front, and the service has a memory cap, its own
+  cores (`AllowedCPUs`), and low CPU and disk weights. All VMs sit in `vms.slice`, which is capped as a
+  whole.
+- **The network is walled off:** there's no bridge on the host. The VM uses QEMU's user-mode networking,
+  so every packet it sends leaves through the QEMU process, and systemd's per-service firewall
+  (`IPAddressDeny`) blocks that process from localhost, the LAN's private ranges, Tailscale's range and
+  link-local addresses. The VM reaches the internet only, and uses a public DNS resolver. Nothing from
+  outside reaches it except through a **Cloudflare Tunnel running inside the VM**, so no router ports are
+  opened and the host never takes public traffic.
+- **The QEMU process is sandboxed too:** it runs as its own system user (`lunchbox-vm`) with read-only
+  system files, no home folders, a private `/tmp`, no new privileges, and access to `/dev/kvm` only. It
+  can write nothing but its own VM's folder.
 - **Nothing is shared:** no shared folders, no Docker socket, no access to the HDD. Its disk is a file on
   the SSD, away from the family data.
+- **Managing it:** the host can't reach the VM over the network either (localhost is blocked both ways).
+  `lunchbox vm console demo` uses the serial console over a Unix socket, and the VM's own software
+  updates come from inside it (Debian's unattended-upgrades).
 - **It's not in the family's tailnet** and not in Lunchbox's updates, snapshots or B2 backup.
 
 **The honest limit of level 3:** a VM shares the physical machine, so the guarantee is as strong as KVM's
@@ -730,7 +740,7 @@ lunchbox/
 │   ├── homepage/            compose template and config (widgets use read-only keys, as in the guides)
 │   ├── navidrome/  memos/  jellyfin/   optional extras: same shape, plus enable.sh and disable.sh
 ├── apps-own/               `lunchbox apps` (own apps: starter compose, slices, backup hooks)
-├── vm/                      `lunchbox vm` (isolated KVM VMs: libvirt templates, nftables rules)
+├── vm/                      `lunchbox vm` (isolated VMs: the systemd unit for QEMU, cloud-init seed)
 ├── panel/                   the support panel (Python standard library only): status, support on/off, release
 ├── system/                  systemd units and timers (update, heartbeat, backup, firstboot),
 │                            unattended-upgrades config, daemon.json, sysctl, journald limits
@@ -797,7 +807,7 @@ server on the host. A test VM is given that public key, never the real one.
 
 ## 11. Build order (after review)
 
-1. **Spike, about a day:** Debian 13 VM; Docker from Debian's packages with Immich's compose; Btrfs
+1. **Spike, about a day** (done 19 Dec 2026 except the Tailscale part; findings in §13): Debian 13 VM; Docker from Debian's packages with Immich's compose; Btrfs
    snapshot and rollback of a migrated Immich database; slice limits under load; an isolated libvirt VM; the
    Tailscale questions (§7, and the GitHub-org sign-up). Findings go back into this document.
 2. The `lib/` core with unit tests: manifest verification, journal, snapshot.
@@ -910,3 +920,49 @@ memory cap (§2, level 2), instead of CT 102. **The public demo** goes in an iso
 
 - Nothing in the design. The support tailnet's GitHub org is `lunchbox-support`. Waiting on: Matt
   creating it, and the go-ahead to start the spike.
+
+---
+
+## 13. Spike findings (19 Dec 2026)
+
+Run on this laptop in a throwaway Debian 13 VM (QEMU/KVM, 4 vCPU, 7 GB, three disks like a box), with the
+scripts in `spike/`. The VM was deleted afterwards. The Tailscale part is still to do (below).
+
+### Confirmed
+
+| Question | Result |
+|---|---|
+| Debian's Docker runs Immich's compose files | **Yes.** Debian 13.8 ships Docker 26.1.5 and Compose 2.26.1; Immich v3.4.2's and v4.0.0's compose files (with `healthcheck.start_interval`) ran unchanged. Q14 stands: Debian's `docker.io` |
+| Btrfs snapshot as the rollback point | **Yes, and fast.** Stop, then a read-only snapshot of `@state`: 0.01 s. `chattr +C` on Postgres's folder works and survives snapshots |
+| A real breaking upgrade | Immich **v3.4.2 → v4.0.0**, released the day before, with Postgres **14 → 19 converted in place**: started and healthy in 23 s, all 20 test photos there |
+| Rolling it back | Stop, swap the snapshot back in (0.03 s), start the old files: **Immich 3.4.2 on Postgres 14 again, 20 photos**. The compose files and `.env` live in `@state`, so they rolled back with the database, with no separate step |
+| The upload gap after a rollback | As expected: a photo uploaded on v4 stayed on the data disk but wasn't in the restored database. The phone apps re-upload what the server doesn't know about; Lunchbox should report how many files are on disk but not in the database after a rollback |
+| Level 2 isolation (own apps) | A memory hog asking for 2.4 GB in a 1 GB slice peaked at 895 MB; a 4-worker CPU burner was held to exactly its 2 allowed CPUs. **Immich's database call stayed at 3–4 ms throughout** (3 ms at rest) and all its containers stayed healthy |
+| Level 3 isolation (the demo VM) | A Debian VM run by QEMU in a locked-down systemd service, with `IPAddressDeny`. **Control run, firewall off:** it reached the host's Immich two ways, the laptop's SSH and a Tailscale-range address. **Firewall on:** all of those timed out; the internet still worked |
+
+### What changed in the design
+
+- **Level 3 uses plain QEMU in a systemd service, not libvirt** (§2). The libvirt VM got stuck in a boot
+  loop in the spike; plain QEMU on the same machine type and CPU booted every time. I didn't find the
+  cause, and it may only happen when one VM runs inside another, but the systemd approach turned out
+  simpler and stronger anyway: no bridge, no dnsmasq and no nftables rules to keep in step with libvirt's,
+  one per-service firewall that covers everything the VM sends, and the sandbox options systemd gives any
+  service.
+- **The VM needs a public DNS resolver** (Quad9, as in the guides): DNS through the host goes to a private
+  address, which the firewall rightly blocks.
+- **Own apps' slices nest under `apps.slice`** (systemd treats the dash in `apps-clown-car.slice` as
+  nesting). That gives a cap for all own apps together, as well as each one's own cap.
+- **Immich templates need two paths.** Immich's v4 compose file pins Postgres 19 by tag only, not digest,
+  and existing installs must use a different image (`19-vectorchord1.5.0-upgrade`) from new ones. So
+  `tools/make-manifest.sh` adds digests itself, and an Immich template can name a different image for
+  upgrades than for new installs. v4 also adds a `cache` mount.
+- **Immich's own compose publishes port 2283 on every interface.** Lunchbox's templates bind it to
+  `127.0.0.1`, as the guides do; the spike's level-3 control run showed why it matters.
+
+### Still to do: Tailscale (needs Matt)
+
+1. Does Tailscale's sign-up offer the `lunchbox-support` GitHub organisation as the tailnet's identity?
+2. A tagged, reusable, pre-approved key: a box joins with it as `tag:lunchbox`, with no key expiry.
+3. Handover: the box leaves the support tailnet (`tailscale logout`) and joins a "customer" tailnet with a
+   sign-in link, unattended apart from the sign-in.
+4. The "customer" shares the box to the support tailnet; Matt's laptop reaches it there with plain SSH.
