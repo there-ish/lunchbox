@@ -1,6 +1,7 @@
 # Lunchbox: design
 
-**Status:** draft for review, 19 Dec 2026. Nothing is built yet. The open questions are at the end.
+**Status:** draft, revised after Matt's first review (19 Dec 2026). Nothing is built yet. Decisions so far
+and the remaining questions are in §12.
 
 Lunchbox turns a bare mini PC into a **Family Cloud** box (Nextcloud and Immich, reached over Tailscale,
 with an encrypted off-site backup to Backblaze B2 through rclone crypt) in one unattended run, then keeps
@@ -23,8 +24,8 @@ up one major version at a time.
 | Area | Home server (from the guides) | Lunchbox |
 |---|---|---|
 | Base | Proxmox host with an Ubuntu 24.04 unprivileged LXC (CT 100), Docker inside it | **Debian 13 on bare metal, Docker Compose** (§2) |
-| Disks | Proxmox and the containers on the SSD; photos, files, dumps and backups on the HDD | System and app state on the SSD (Btrfs); bulk data on a second disk if there is one |
-| Apps | Immich, Nextcloud with MariaDB, Redis and cron, Collabora, Homepage, extras | v1: Immich and Nextcloud (Calendar and Contacts). Collabora and Homepage are open questions |
+| Disks | Proxmox and the containers on the SSD; photos, files, dumps and backups on the HDD | Two disks, as now: system and app state on the SSD (Btrfs); photos, files and dumps on the HDD |
+| Apps | Immich, Nextcloud with MariaDB, Redis and cron, Collabora, Homepage, extras | v1: Immich, Nextcloud (Calendar and Contacts), Collabora, Homepage. Extras later |
 | Versions | Immich pinned by hand; Nextcloud pinned to its major; the rest `latest` | Every image pinned **by digest** in a signed manifest |
 | Updates | Monthly, by hand, following *Maintenance* | Scheduled, automatic, from a signed manifest, with automatic rollback |
 | Rollback point | `vzdump` snapshot of the whole container | Btrfs snapshot of the app-state volume plus logical DB dumps (§5) |
@@ -64,7 +65,7 @@ up one major version at a time.
 
 **Matt's home server.** It stays on Proxmox. Lunchbox runs there inside a **Debian 13 VM** rather than an
 LXC, so it's the same target as a sold box and Btrfs snapshots work. How to move CT 100's data across is
-an open question (Q4).
+covered in §12.
 
 **Why Debian and not Ubuntu (which CT 100 uses):** there are no snaps, it's smaller, the release cycle is
 slow and predictable (security support for trixie until about 2028, LTS to about 2030), and the
@@ -86,7 +87,20 @@ in the first spike:** that Debian 13's Docker and Compose versions handle Immich
 | SSD: `/srv/lunchbox/snapshots` | Btrfs, same filesystem | Read-only snapshots of `@state` (pre-update and nightly; keep the last 5) |
 | Data disk: `/srv/lunchbox/data` | ext4 (or Btrfs) | `photos/` (Immich uploads), `files/` (Nextcloud data), `dumps/` (logical DB dumps), `hostconfig/` |
 
-On a box with only one disk, `data` is a folder on the SSD. The hardware spec is open question Q6.
+**Decided: every sold box has two disks**, an SSD for the system and app state and a CMR hard drive for
+data, the same split as the home server. The installer refuses to run without a second disk (DIY users
+can override with `LUNCHBOX_SINGLE_DISK=1`, which puts `data` in a folder on the SSD).
+
+**Hardware note:** most true mini PCs (NUC-style, N100/N150) only take 2.5" drives, and 2.5" hard drives
+are mostly SMR and top out around 5 TB. So "SSD + HDD" points at one of:
+
+| Option | Fits | Notes |
+|---|---|---|
+| **Small-form-factor desktop** (OptiPlex SFF, HP ProDesk SFF, ThinkCentre SFF), used | NVMe + **3.5" CMR HDD** | Recommended. Same family as the home server, cheap used, 4–20 TB drives, quiet enough. Bigger than a mini PC |
+| Mini PC with a 2.5" bay | NVMe + 2.5" drive | Only with a 2.5" **SSD** for data (4 TB SATA SSDs are affordable now); avoid 2.5" SMR HDDs |
+| Mini PC with two M.2 slots | NVMe + NVMe | Fastest and quietest, dearest per TB |
+
+The software doesn't care which; the choice is price, size and capacity (question A in §12).
 
 App databases stay on the SSD, as they do now. Postgres on Btrfs gets `chattr +C` (no copy-on-write) on
 its data folder: snapshots still work, and write performance is like ext4's.
@@ -145,16 +159,17 @@ its data folder: snapshots still work, and write performance is like ext4's.
 
 | Account | Who | Created | Can see family files? |
 |---|---|---|---|
-| Linux `lunchbox` user, Tailscale SSH | Matt (support) | Install | **Yes, technically:** root can read disks. Stated plainly in the handover notes. See Q9 |
-| Immich admin `support@<box>` | Matt | Install, random password, kept in Matt's password manager | No. Immich's admin can't open other users' photos (it sees names, emails and storage use, and can reset passwords) |
-| Nextcloud admin `support` | Matt | Install, same as above | Not in the app. A Nextcloud admin can reset a user's password, which would give access, and an admin can't be stopped from doing that. See Q9 |
+| Linux `lunchbox` user, Tailscale SSH | Matt (support) | Install | **Yes, technically:** root can read disks. Stated plainly in the handover notes. Only while the customer's support switch is on (§7) |
+| Immich admin `support@<box>` | Matt | Install, random password **that nobody keeps**. Matt resets it over SSH when he needs it (`lunchbox support-login`), so it's only usable while support is on | No. Immich's admin can't open other users' photos (it sees names, emails and storage use, and can reset passwords) |
+| Nextcloud admin `support` | Matt | Install, same as above | Not in the app. A Nextcloud admin can reset a user's password, which would give access; the privacy note says so |
 | Immich and Nextcloud users | Each family member | `lunchbox handover` | Their own |
 
 `lunchbox handover` is run with the customer present (or over a call). It asks for each family member's
 name and email, and the customer types their own passwords (entered twice, never shown or logged). It
 creates the Immich and Nextcloud users, sets the Immich storage labels **before any upload** (the guides'
-hard-won lesson), shares the box to their Tailscale account (§7), and prints a handover sheet: addresses,
-phone app setup, and the rclone recovery passwords (Q8). If the customer would rather choose passwords
+hard-won lesson), shares the box to their Tailscale account (§7), sets the support panel password, runs
+`lunchbox backup setup` (§8), and prints a handover sheet: addresses, phone app setup, the support panel,
+and the rclone recovery passwords. If the customer would rather choose passwords
 later, Immich users get its "must change password at first login" flag, and Nextcloud users get a one-off
 password-reset link.
 
@@ -299,7 +314,7 @@ check     verify the manifest (§4) → work out what changes → check upgrade_
 prepare   download the new Lunchbox release if it's pinned, verify, unpack to /opt/lunchbox/releases/<v>
           → docker pull every new image while the old ones keep running
             (most of the time spent, and most failures, happen here, before anything changes)
-for each app that changes (Lunchbox itself first, then Nextcloud, then Immich):
+for each app that changes (Lunchbox itself first, then Nextcloud, Collabora, Homepage, then Immich):
   1  stop        put Nextcloud in maintenance mode / pause Immich's jobs, then docker compose stop
   2  rollback    logical dump to data/dumps/pre-update/<serial>/ (pg_dumpall, mariadb-dump)
      point       → btrfs snapshot -r @state → snapshots/pre-<serial>-<app>
@@ -404,7 +419,7 @@ the family's content**:
 - **Why not over the tailnet to the home server:** report-back would then depend on Matt's house being
   online, and DIY users have no such server.
 - **DIY users** set `REPORT_URL` to their own Healthchecks check, or leave it empty to turn reporting off.
-- The customer is told what's sent, in the handover notes and the privacy note (Q9).
+- The customer is told what's sent, in the handover notes, the privacy note and the support panel.
 
 ---
 
@@ -412,9 +427,9 @@ the family's content**:
 
 ### Tailscale (the default)
 
-- **Matt's support tailnet:** a tailnet for there-ish boxes only, separate from the family tailnet (Q1).
-  The box joins with a **tagged, reusable pre-auth key** (`tag:lunchbox`) from `box.env`. Tagged devices
-  don't expire, so the guides' "Disable key expiry" step isn't needed.
+- **Matt's support tailnet:** a tailnet for there-ish boxes only, separate from the family tailnet. Which
+  login owns it is below ("Who owns the support tailnet"). The box joins with a **tagged, reusable
+  pre-auth key** (`tag:lunchbox`) from `box.env`. Tagged devices don't expire, so the guides' "Disable key expiry" step isn't needed.
 - **ACLs in the support tailnet:** `tag:support` (Matt's laptop) can SSH to `tag:lunchbox` boxes
   (Tailscale SSH, with a check period). Boxes can't reach each other or Matt's devices.
 - **Sharing with the customer:** `lunchbox handover` creates a node-sharing invite for the box
@@ -432,6 +447,62 @@ the family's content**:
   customer signs in during handover), with Matt's access through a second share in the other direction.
   That reverses who owns the device, so it's a design change to decide before building.
 
+### Who owns the support tailnet
+
+A tailnet is tied for good to the identity it was created with (the home notes already hit this: a
+GitHub-login tailnet can't be moved to another login). So the support tailnet should belong to an identity
+that **is the business**, not to Matt personally:
+
+| Option | Works? | If the business is sold |
+|---|---|---|
+| **A GitHub organisation** (`there-ish`, once the personal account is renamed, per the home notes) as the tailnet's identity | Yes (to confirm at the spike: Tailscale's sign-up offers GitHub organisations) | The buyer is added to the org, made tailnet Owner, and Matt leaves. Nothing on the boxes changes. **Recommended** |
+| A new GitHub *user* account just for this | Works technically | Messy: an account belongs to one person, and GitHub's terms limit people to one free personal account (plus a machine account). Selling it means handing over a login. Not recommended |
+| A there-ish.com email (passkey or a Google Workspace / Microsoft 365 domain) | Yes | The domain goes with the business, so the identity does too. Fine if there-ish ever pays for Workspace; otherwise the org route is free |
+
+Until the org exists, the spike and the VM tests use a throwaway test tailnet, so nothing waits on it.
+The GitHub repos (`lunchbox`, `lunchbox-channels`) move into the same org; GitHub redirects old URLs, but
+the manifest URL baked into boxes should be the org's from the first sold box.
+
+### The customer's support switch (requirement: "customer-controlled on/off")
+
+Not hard: roughly a day's work on top of the rest. It's a small **support panel**, a page on the box at
+`https://<box>…:8001`, served the same way as the apps (`tailscale serve`, bound to `127.0.0.1`), written in
+Python's standard library (Python is in Debian's base install), with a password set at handover. It shows:
+
+- the box's health, last backup, last update and versions (useful to the customer on its own);
+- **Support access: on / off**.
+
+**Off** does this, all on the box, so Matt can't undo it from the Tailscale console:
+
+- `tailscale set --ssh=false` and Matt's SSH keys moved out of `authorized_keys`;
+- the app admin accounts' passwords stay unknown (nobody keeps them, see §3), so with SSH off there's no
+  way in to reset them;
+- the heartbeat says `support: off`, and Matt's tools refuse to open a session.
+
+**Updates, backups and reporting carry on** while support is off: they're what keep the family's photos
+safe, and they don't need anyone to log in. Turning it back **on** restores the keys and SSH.
+
+**Honest limit, for the privacy note:** signed updates run as root, so whoever holds the signing key could
+in principle ship code that reads files. The safeguards are transparency (the code is GPL and public, every
+manifest is public and points at a tagged public release) and the next option.
+
+### Leaving support entirely (`lunchbox release`)
+
+Matt read "off" as "they no longer want support". I'd keep that as a separate, deliberate step, because a
+customer may well want support off most of the time and on only when something breaks. Release is run
+with the customer (or from the panel, with a typed confirmation) and:
+
+1. moves the box out of the support tailnet into the customer's own (`tailscale logout`, then
+   `tailscale up`, which shows a sign-in link on the panel for the customer to open); the app addresses
+   change to their tailnet's name, so the phone apps need the new address (the panel shows them);
+2. removes Matt's SSH keys for good, deletes the Healthchecks checks (or points reporting at the
+   customer's own URL, or turns it off), and turns the support switch off;
+3. asks: **keep getting signed updates** from the stable channel (recommended: it needs no access to
+   the box), or stop updates and manage the box themselves from then on, like a DIY box.
+
+The box is then exactly a DIY box. Nothing the customer relies on (backups, their B2 account, their rclone
+passwords) depended on Matt, which is why B2 is in the customer's name (§8).
+
 ### Cloudflare Tunnel (documented fallback, not installed by default)
 
 `docs/cloudflare-tunnel.md` explains how to run `cloudflared` as one more Compose service, publish Nextcloud
@@ -448,9 +519,23 @@ uploads), and that the apps are then on the internet, so 2FA in the apps becomes
 - **Nightly:** dump the databases to `data/dumps/` → take a Btrfs snapshot of `@state`, then copy it to
   `data/state-copy/` (so app config goes off-site too) → `rclone sync` the data disk to `b2crypt:`, with
   the guides' excludes, `--bwlimit "07:00,2M 23:00,off"`, and 30 days of versions in a B2 lifecycle rule.
-- **The rclone crypt passwords** are generated per box at install and printed on the handover sheet. Who
-  else keeps them is Q8.
-- **Which B2 account holds the bucket** is Q3.
+- **The B2 account is the customer's own**, set up at handover by `lunchbox backup setup` (decided). It
+  can be run again later, so a customer who isn't ready at handover can do it afterwards:
+  1. Beforehand, the customer makes a Backblaze account and adds a card (the handover email walks them
+     through it; the price of the box doesn't include B2).
+  2. In the session they create one **master application key** in the B2 console and paste it into the
+     prompt (not echoed, never written to disk).
+  3. The script uses it once to create a private bucket (`lunchbox-<random>`), the 30-day lifecycle rule,
+     raise the storage cap, and make a **bucket-only key**, which goes into `rclone.conf`. Then it forgets
+     the master key and tells the customer to delete it in the console.
+  4. It generates the two rclone crypt passwords, shows them once, puts them on the handover sheet, and
+     runs the first small sync and a restore test while everyone's still there. The first full upload
+     then carries on over the following nights.
+- **Who keeps the crypt passwords:** the customer only (printed sheet, plus their password manager if
+  they have one). Matt keeps no copy, so "can't see their files" holds for backups too. The flip side is
+  stated on the sheet in bold: lose the sheet and the box together, and the backup can't be read.
+- **Until backup is set up** the heartbeat reports `backup: not configured` as a failure, so a box can't
+  quietly go weeks without an off-site copy.
 - **Restore test:** `lunchbox backup --verify` monthly, a small `rclone check --download` sample plus
   reading back the latest dump. The result goes in the heartbeat.
 - **Rebuild:** `lunchbox restore` on a freshly installed box: rclone conf from the handover sheet → pull
@@ -465,7 +550,7 @@ uploads), and that the apps are then on the internet, so 2FA in the apps becomes
 lunchbox/
 ├── README.md                What it is, DIY install, verify-then-run commands
 ├── DESIGN.md                This file
-├── LICENSE                  To be decided (Q11)
+├── LICENSE                  GPL-3.0
 ├── CLAUDE.md                Working rules for this repo
 ├── bin/lunchbox             The one entry point (install, update, status, handover, backup, restore, rollback, report, selftest)
 ├── lib/                     common.sh (logging, ensure_*), manifest.sh (fetch, verify), snapshot.sh (btrfs),
@@ -476,7 +561,10 @@ lunchbox/
 │   │   ├── compose/         v2.5.yml, v2.6.yml … (templates; digests filled in from the manifest)
 │   │   ├── hooks/           one-off migrations, named after the template they lead to
 │   │   ├── health.sh  dump.sh  restore.sh  init.sh (admin, settings, storage template)
-│   └── nextcloud/           the same, plus occ helpers and pinned app installs
+│   ├── nextcloud/           the same, plus occ helpers and pinned app installs
+│   ├── collabora/           compose template, health check (joined to Nextcloud on the `office` network)
+│   └── homepage/            compose template and config (widgets use read-only keys, as in the guides)
+├── panel/                   the support panel (Python standard library only): status, support on/off, release
 ├── system/                  systemd units and timers (update, heartbeat, backup, firstboot),
 │                            unattended-upgrades config, daemon.json, sysctl, journald limits
 ├── keys/                    minisign public keys (primary and backup). Never secret keys
@@ -542,56 +630,92 @@ server on the host. A test VM is given that public key, never the real one.
    snapshot and rollback of a migrated Immich database; the three Tailscale sharing questions (§7).
    Findings go back into this document.
 2. The `lib/` core with unit tests: manifest verification, journal, snapshot.
-3. `lunchbox install` for Immich and Nextcloud on DIY Debian; VM install tests.
+3. `lunchbox install` for Immich, Nextcloud, Collabora and Homepage on DIY Debian; VM install tests.
 4. The updater with rollback; VM update and failure tests.
-5. Backup and restore; heartbeat and reporting.
-6. Installer ISO, handover, `tools/` (make, sign, promote, new-box).
-7. Canary on Matt's VM, then pilot.
+5. Backup (`backup setup`) and restore; heartbeat and reporting.
+6. Installer ISO, handover, support panel and `release`, `tools/` (make, sign, promote, new-box).
+7. `lunchbox import` (from a guides-style server) and the canary VM on Matt's server (§12); then pilot.
 
 ---
 
-## 12. Open questions for Matt
+## 12. Decisions and open questions
 
-1. **Support tailnet:** a new tailnet just for there-ish boxes (recommended: away from the family tailnet,
-   and it can move with the business), and on which login? The notes say the current tailnet is tied to
-   the personal GitHub account, which is being renamed.
-2. **Manifest repo:** a separate public `lunchbox-channels` repo (recommended), or a `manifests/` folder
-   in this repo?
-3. **Whose B2 account:** one there-ish account with a bucket per box (simpler, but there-ish pays and holds
-   encrypted customer data), or the customer's own account, set up at handover (cleaner on privacy and
-   billing, more work at handover)? Does the price include B2?
-4. **Your home server:** move it to a Debian 13 VM on the Proxmox host, running Lunchbox (recommended,
-   and it becomes the canary box), or keep CT 100 as it is and use a separate canary VM or mini PC? If you
-   move, the Immich and Nextcloud data can be moved by restoring dumps, which also tests `lunchbox restore`
-   for real.
-5. **Cadence versus Immich's phone app:** the phone apps update themselves from the stores and sometimes
-   need a newer server. Are you happy for the box to apply any newer manifest when it appears (as
-   designed), with "quarterly" as a publishing habit plus off-cycle releases when needed?
-6. **Hardware for sold boxes:** model, RAM, and one disk or two? This decides the disk layout, the default
-   app set, and whether Immich's machine learning and hardware video transcoding are on.
-7. **Per-box settings for an unattended install:** a `box.env` on the USB stick, made by `tools/new-box.sh`
-   (recommended), or the box comes up, then you set it from your laptop over the tailnet?
-8. **rclone crypt passwords:** the customer gets them on the handover sheet. Do you also keep a copy (you
-   could then help with recovery, but you could also read their backups), or only the customer
-   (recommended for privacy, but if they lose the sheet, the backup is unreadable)?
-9. **Support access and privacy:** root on the box, and the Nextcloud admin's password reset, mean "can't
-   see their files" is a policy, not something the software enforces. Options: say so plainly in a privacy
-   note (minimum); add `lunchbox support on|off`, which the customer controls and which turns your
-   Tailscale SSH access on or off (updates and reporting carry on); and/or encrypt the data disk with LUKS
-   unlocked by the TPM (protects against theft of the disk, not of the whole box). Which do you want for
-   v1?
-10. **Report-back service:** Healthchecks.io (free up to 20 checks, so 10 boxes; then about US$20 a month,
-    or self-host)? Or would you rather have a Cloudflare Worker on there-ish.com?
-11. **Licence:** Tin Can is GPL-3.0 (plus a Google Play exception that Lunchbox doesn't need); the guides'
-    `tools/` are MIT. For Lunchbox:
-    - **GPL-3.0**: anyone who sells boxes with modified Lunchbox has to publish their changes. It matches
-      Tin Can. It doesn't stop anyone selling boxes, and it doesn't stop you.
-    - **MIT**: the simplest; anyone can do anything, including closed forks. It matches `tools/`.
-    - If the guides' scripts and Lunchbox will share code, choosing MIT for both saves licence
-      bookkeeping. Which do you want?
-12. **Apps in v1:** Immich and Nextcloud (with Calendar and Contacts) only, or also Collabora and Homepage
-    as on your server? Collabora needs another 1–2 GB of RAM.
-13. **Customer as Immich and Nextcloud admin:** should one family member also be an app admin (to add
-    family members themselves), or does adding people go through you or a `lunchbox add-user` you run?
-14. **Docker packages:** Debian's `docker.io` (recommended, so security fixes come through
-    unattended-upgrades) or Docker's own repo? This will be checked in the spike either way.
+### Decided at the first review (19 Dec 2026)
+
+| # | Question | Decision |
+|---|---|---|
+| Q11 | Licence | **GPL-3.0** (`LICENSE`), as for Tin Can, without Tin Can's Google Play exception, which Lunchbox doesn't need. Selling boxes is fine under it; anyone who ships boxes with a modified Lunchbox has to publish their changes |
+| Q1 | Support tailnet | A tailnet owned by a **GitHub organisation** for the business, not a second personal GitHub account (§7, "Who owns the support tailnet"). To confirm at the spike that Tailscale's sign-up offers an org; the test tailnet is used until then |
+| Q3, Q8 | Whose B2, who keeps the crypt passwords | **The customer's own B2 account**, set up by `lunchbox backup setup` at handover or after it (§8). The crypt passwords stay with the customer only |
+| Q9 | Support access | A **customer-controlled switch** in a small support panel on the box (§7). Off stops Matt's access; updates, backups and reporting carry on. Leaving support entirely is a separate `lunchbox release` |
+| Q12 | Apps in v1 | Immich, Nextcloud (Calendar, Contacts), **Collabora and Homepage** |
+| Q6 | Disks | **Two disks: an SSD for the system and app state, a CMR hard drive for data** (§2). Which box takes them is question A |
+
+### Matt's home server (Q4): migrate, and how hard
+
+**Is Proxmox with LXCs lighter?** On *your* server, yes, a bit, and LXC was the right call there:
+containers share the host's kernel, reserve no memory, and get the HDD and iGPU by simple bind mounts. A VM
+on the same box costs:
+
+- **memory:** its own kernel and Debian, about 0.5–1 GB, and its RAM is set aside rather than shared
+  (ballooning gets some back). On 16 GB with CT 100 already given 8 GB, that's affordable;
+- **CPU and disk speed:** a few percent with KVM and virtio; you won't notice it for Immich or Nextcloud;
+- **plumbing, which is the real cost:** the VM can't bind-mount host folders, so the data disk is
+  passed to it whole (or shared with virtiofs), and the iGPU for Immich's video transcoding must be passed
+  through too (doable on a 9th-gen Intel, but fiddly; without it Immich transcodes on the CPU, which the
+  i7-9700 copes with, just slower).
+
+On a **sold box** there's no hypervisor at all, so Debian with Docker is lighter than either.
+
+**How hard is the move?** It's a backup-and-restore, but a well-understood one, and worth scripting as
+`lunchbox import` because guide readers will want the same thing:
+
+1. **Data:** dump Immich's Postgres and Nextcloud's MariaDB in CT 100 (the nightly jobs already do), then
+   copy `photos/` and `files/` to the new box's data disk. Copying is the slow part: hours for a few
+   hundred GB on the same machine, so overnight.
+2. **The fiddly bits `import` must handle:** Nextcloud's `config.php` secrets (`instanceid`,
+   `passwordsalt`, `secret`) carried over unchanged; file ownership (the LXC maps `www-data` to
+   100033 on the host, a VM uses plain 33); Immich's upload paths, which are the same inside the
+   container, so they should carry over as they are; Immich's and Nextcloud's versions must match
+   Lunchbox's manifest at import time (upgrade first, then import).
+3. **Phones keep working** if the new box takes the old Tailscale name: rename CT 100's node first, then
+   the new box takes `family-cloud`, and the HTTPS addresses don't change. (Your box stays on your family
+   tailnet, not the support tailnet; Lunchbox's `box.env` allows that, which DIY users need anyway.)
+4. **Fallback:** CT 100 stays, stopped, for a month. Undoing the move means starting it again and swapping
+   the names back.
+
+Hands-on time about an evening, plus the overnight copy.
+
+**Recommendation, in two steps:**
+
+1. **Now (the canary):** a fresh Debian 13 VM on the Proxmox host, with its own small virtual disks,
+   **imported from a copy** of your real databases and a sample of the photos. It exercises `import` and
+   every update against real data, and the family isn't touched.
+2. **After Lunchbox has come through one real update cycle (about a quarter later), move the family:**
+   fit the second 4 TB drive already on your list, pass it whole to the VM as its data disk, and run
+   `import` for real. The current HDD keeps the Proxmox backups and CT 101, and later holds the local
+   backup copy you were planning to make with that second drive.
+
+### Still open
+
+- **A. Which hardware for sold boxes?** A used small-form-factor desktop with a 3.5" CMR drive
+  (recommended), a mini PC with a 2.5" SSD for data, or a mini PC with two NVMe drives (§2). And how much
+  storage in the standard box (4 TB?) and how much RAM (16 GB recommended with Collabora and Immich's
+  machine learning)?
+- **B. Is the home server plan above OK?** Canary VM with a copy of your data now, family moved over
+  about a quarter later.
+- **C. Support "off" versus "release":** are you happy for these to be two steps (off = pause your access,
+  still updated; release = leave there-ish support, optionally still updated), rather than off meaning
+  "leave"?
+- **Q2. Manifest repo:** a separate public `lunchbox-channels` repo (recommended), or a `manifests/`
+  folder in this repo?
+- **Q5. Cadence versus Immich's phone app:** the box applies any newer manifest on its channel, with
+  "quarterly" as your publishing habit and off-cycle releases when security or Immich's phone app need
+  one. OK?
+- **Q7. Per-box settings:** `box.env` on the installer USB, made by `tools/new-box.sh` (recommended)?
+- **Q10. Report-back service:** Healthchecks.io (free for 10 boxes at two checks each, then about US$20 a
+  month, or self-hosted)?
+- **Q13. Customer as app admin:** should one family member also be an Immich and Nextcloud admin (so they
+  can add people themselves), or does adding people go through the support panel or you?
+- **Q14. Docker packages:** Debian's `docker.io` (recommended) or Docker's own repo? Checked at the spike
+  either way.
