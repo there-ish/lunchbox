@@ -1,6 +1,6 @@
 # Lunchbox: design
 
-**Status:** draft, revised after Matt's fourth review (19 Dec 2026). Nothing is built yet. Decisions so far
+**Status:** draft, revised after Matt's fifth review (19 Dec 2026). Nothing is built yet. Decisions so far
 and the remaining questions are in §12.
 
 Lunchbox turns a bare PC into a **Family Cloud** box (Nextcloud and Immich, reached over Tailscale,
@@ -30,7 +30,7 @@ up one major version at a time.
 | Updates | Monthly, by hand, following *Maintenance* | Scheduled, automatic, from a signed manifest, with automatic rollback |
 | Rollback point | `vzdump` snapshot of the whole container | Btrfs snapshot of the app-state volume plus logical DB dumps (§5) |
 | Off-site backup | `b2-backup.sh` from host cron: rclone crypt, 30 days of versions in B2 | The same script and settings, run by a systemd timer, and it reports back |
-| Remote access | Tailscale on the host and in the container, `tailscale serve` per port | Tailscale on the box, in the support tailnet, shared to the customer |
+| Remote access | Tailscale on the host and in the container, `tailscale serve` per port | Tailscale on the box, in the customer's own tailnet from handover, shared to Matt's support tailnet (§7) |
 | Alerts | Proxmox emails through SMTP | Healthchecks-style pings (§6) |
 
 ---
@@ -60,7 +60,7 @@ up one major version at a time.
 |---|---|
 | `vzdump` snapshot as a rollback point | Btrfs snapshot of `/srv/lunchbox/state` (all databases, configs and rendered compose files) plus `pg_dump`/`mariadb-dump`. Taken in a second, rolled back in a second (§5) |
 | Rebuild the box from a backup | `lunchbox install` on fresh Debian, then `lunchbox restore` from B2 (§8, "Rebuild") |
-| Web UI | Not needed. Support goes over Tailscale SSH |
+| Web UI | Not needed. Support goes over SSH through Tailscale |
 
 **Proxmox is still supported, as a second target.** Lunchbox has two install targets:
 
@@ -91,6 +91,39 @@ more containers later. But for a box nobody will log in to: Proxmox's own update
 hand (`full-upgrade`, its kernels), which goes against unattended OS updates (requirement 7); Docker in an
 LXC is the setup Proxmox advises against, and its workarounds become something Lunchbox must keep working
 on every box; and it's one more layer to support remotely. A customer gets nothing from it.
+
+### Running your own apps alongside (both targets)
+
+More people self-host things they build or find, as Matt does with Wallet and clown-car. Lunchbox allows
+for that in two ways, and the rule in both is the same: **Lunchbox manages the family apps, never touches
+anything else, and guarantees the family apps their share of the machine.**
+
+**1. On a plain Debian box: an "own apps" area.** For a few Docker apps next to the family ones.
+
+- Own apps go in `/srv/apps/<name>/` as ordinary Compose projects. `lunchbox apps add <name>` creates the
+  folder with a starter `compose.yml`, and can publish a port with `tailscale serve` and add a Homepage
+  tile. Lunchbox doesn't install, update or roll back what's in there.
+- **Guaranteed resources:** the family apps run in a systemd slice `lunchbox.slice` with guaranteed memory
+  (`MemoryMin`) and a higher CPU weight; own apps run in `apps.slice` with a memory ceiling
+  (`MemoryMax`, about a third of RAM by default) and lower CPU weight. Compose's `cgroup_parent` puts
+  containers in the right slice; `lunchbox apps add` writes it into the starter file, and `lunchbox status`
+  warns about any container that isn't in a slice. That's the same protection Proxmox's container limits
+  give Matt's server, without Proxmox.
+- **Lunchbox keeps out of their way:** it only stops, prunes or removes containers, images, networks and
+  volumes labelled `lunchbox.app=…`; ports the family apps and extras use are listed and reserved, and
+  `apps add` refuses those; own apps' data isn't in the rollback snapshots.
+- **Backup:** own apps aren't backed up unless asked. `lunchbox apps backup <name> on` adds
+  `/srv/apps/<name>/data` to the nightly B2 sync, after running the app's own `backup-hook.sh` if it has
+  one (for a database dump).
+- **On a sold box:** Matt supports the family apps; own apps are the customer's own, and the support
+  panel says which is which.
+
+**2. On Proxmox: separate containers or VMs.** For people who want real separation (different systems,
+experiments, things kept off the family tailnet), like Matt's server. That's the `proxmox-lxc` target:
+Lunchbox in its own LXC, and anything else in other LXCs or VMs, each with its own limits and backups.
+So `proxmox-lxc` isn't just for Matt's server: it's the route for anyone who wants to split things up.
+Later, the installer could also set up the Proxmox host itself unattended (Proxmox has an automated
+installer with an answer file), so this route is one run from bare hardware too (question E).
 
 **Why Debian and not Ubuntu (which CT 100 uses):** there are no snaps, it's smaller, the release cycle is
 slow and predictable (security support for trixie until about 2028, LTS to about 2030), and the
@@ -180,7 +213,7 @@ its data folder: snapshots still work, and write performance is like ext4's.
    **The USB stick is the same for every box** (decided): nothing on it is per-box. Plug in, power on,
    walk away. The box installs, joins the support tailnet with the stick's key (below) as
    `lunchbox-new-<serial number>`, and waits. Then, from the laptop, `tools/new-box.sh <that name>` gives
-   it its box ID and channel and creates its Healthchecks check, over Tailscale SSH, and the box finishes
+   it its box ID and channel and creates its Healthchecks check, over SSH through the tailnet, and the box finishes
    setting itself up and starts reporting. The customer-specific parts (family members, Tailscale
    sharing, B2) come at handover.
 
@@ -207,7 +240,7 @@ its data folder: snapshots still work, and write performance is like ext4's.
 
 | Account | Who | Created | Can see family files? |
 |---|---|---|---|
-| Linux `lunchbox` user, Tailscale SSH | Matt (support) | Install | **Yes, technically:** root can read disks. Stated plainly in the handover notes. Only while the customer's support switch is on (§7) |
+| Linux `lunchbox` user, SSH with Matt's key over Tailscale | Matt (support) | Install | **Yes, technically:** root can read disks. Stated plainly in the handover notes. Only while the customer's support switch is on (§7) |
 | Immich admin `support@<box>` | Matt | Install, random password **that nobody keeps**. Matt resets it over SSH when he needs it (`lunchbox support-login`), so it's only usable while support is on | No. Immich's admin can't open other users' photos (it sees names, emails and storage use, and can reset passwords) |
 | Nextcloud admin `support` | Matt | Install, same as above | Not in the app. A Nextcloud admin can reset a user's password, which would give access; the privacy note says so |
 | Immich and Nextcloud users | Each family member | `lunchbox handover`, or later the support panel's **Add family member** | Their own |
@@ -226,7 +259,7 @@ DIY boxes follow the same rule; a DIY owner who wants to change app settings use
 `lunchbox handover` is run with the customer present (or over a call). It asks for each family member's
 name and email, and the customer types their own passwords (entered twice, never shown or logged). It
 creates the Immich and Nextcloud users, sets the Immich storage labels **before any upload** (the guides'
-hard-won lesson), shares the box to their Tailscale account (§7), sets the support panel password, runs
+hard-won lesson), moves the box into their Tailscale account and has them share it back to Matt (§7), sets the support panel password, runs
 `lunchbox backup setup` (§8), and prints a handover sheet: addresses, phone app setup, the support panel,
 and the rclone recovery passwords. If the customer would rather choose passwords
 later, Immich users get its "must change password at first login" flag, and Nextcloud users get a one-off
@@ -528,27 +561,41 @@ the family's content**:
 
 ## 7. Remote access
 
-### Tailscale (the default)
+### Tailscale (the default): the box lives in the customer's tailnet
 
-- **Matt's support tailnet:** a tailnet for there-ish boxes only, separate from the family tailnet. Which
-  login owns it is below ("Who owns the support tailnet"). The box joins with a **tagged, reusable
-  pre-auth key** (`tag:lunchbox`) from `box.env`. Tagged devices don't expire, so the guides' "Disable key expiry" step isn't needed.
-- **ACLs in the support tailnet:** `tag:support` (Matt's laptop) can SSH to `tag:lunchbox` boxes
-  (Tailscale SSH, with a check period). Boxes can't reach each other or Matt's devices.
-- **Sharing with the customer:** `lunchbox handover` creates a node-sharing invite for the box
-  (Tailscale API, with an API token kept on Matt's laptop rather than on the box). The customer accepts it
-  with their own free Tailscale account and sees the box in their tailnet. Their devices reach the box,
-  and the box can't reach their devices, which is how sharing works.
-- **Apps over HTTPS:** `tailscale serve` as in the guides (Nextcloud on 443, Immich on 8443).
-- **Things for the first spike to confirm** (not yet sure about):
-  1. that a **tagged** device can be shared to another tailnet;
-  2. which **name and HTTPS certificate** a shared device has in the customer's tailnet (the cert is for
-     `<box>.<support-tailnet>.ts.net`; the phone apps need a name that resolves and matches it);
-  3. how the customer adds family members (each with their own Tailscale login, shared to each, or one
-     shared device for the household).
-  If (2) doesn't work cleanly, the fallback is for the customer's own tailnet to hold the box (the
-  customer signs in during handover), with Matt's access through a second share in the other direction.
-  That reverses who owns the device, so it's a design change to decide before building.
+**Changed at the fifth review.** The first design kept every box in Matt's support tailnet and shared it
+*to* the customer. That makes leaving support painful: the box would have to move tailnets, every app
+address would change (`<box>.<support-tailnet>.ts.net` → `<box>.<their-tailnet>.ts.net`), and every phone
+and laptop would need setting up again (Immich, the Nextcloud app, DAVx⁵, music apps). So it's reversed:
+
+- **Before handover** (install, burn-in, `new-box.sh`): the box is in Matt's support tailnet, via the USB
+  stick's tagged key (§3). No family devices are set up yet, so nothing depends on its address.
+- **At handover, once:** `lunchbox handover` moves the box into **the customer's own tailnet**: it runs
+  `tailscale logout`, then `tailscale up`, and shows the sign-in link as a QR code; the customer signs in
+  with their own free Tailscale account. Every family device is then set up with the box's address in
+  *their* tailnet, which never changes again.
+- **Key expiry:** a device the customer adds expires after 180 days unless key expiry is turned off.
+  Handover walks the customer through **Disable key expiry** in their console, and the heartbeat warns
+  30 days ahead if it's still on (`tailscale status --json` shows the expiry).
+- **Matt's access is a share the other way:** the customer **shares the box to Matt's support tailnet**
+  (Machines → the box → Share, handover walks them through it). Matt's laptop can then reach the box;
+  the box still can't reach anything of Matt's. Matt logs in with ordinary SSH and his own key, which the
+  box only accepts while the support switch is on.
+- **Family members** join the customer's tailnet as users (their Tailscale plan allows several), or use
+  the customer's login on their devices. That's the customer's tailnet and their choice, as with any
+  Tailscale setup.
+- **Apps over HTTPS:** `tailscale serve` as in the guides (Nextcloud on 443, Immich on 8443), with the
+  certificate for the box's name in the customer's tailnet.
+- **Things for the first spike to confirm:**
+  1. that Matt can SSH to a box shared into his tailnet (plain OpenSSH over the share; Tailscale SSH is
+     not needed);
+  2. that the support tailnet's policy lets Matt's laptop reach shared-in boxes and nothing else;
+  3. moving a box from the support tailnet to another tailnet with `logout` / `up`, unattended apart from
+     the customer's sign-in.
+
+**What this gives:** leaving support is just removing a share (below), the box's address belongs to the
+customer from the start, and the first design's open question about certificate names on shared devices
+goes away.
 
 ### Who owns the support tailnet
 
@@ -580,12 +627,15 @@ Python's standard library (Python is in Debian's base install), with a password 
 - the box's health, last backup, last update and versions (useful to the customer on its own);
 - **Support access: on / off**.
 
-**Off** does this, all on the box, so Matt can't undo it from the Tailscale console:
+**Off** does this, all on the box, so Matt can't undo it:
 
-- `tailscale set --ssh=false` and Matt's SSH keys moved out of `authorized_keys`;
-- the app admin accounts' passwords stay unknown (nobody keeps them, see §3), so with SSH off there's no
-  way in to reset them;
+- Matt's SSH keys are moved out of `authorized_keys`, so nothing Matt has can log in;
+- the app admin accounts' passwords stay unknown (nobody keeps them, see §3), so there's no way in to
+  reset them either;
 - the heartbeat says `support: off`, and Matt's tools refuse to open a session.
+
+The customer can also remove the share in their Tailscale console at any time, which cuts Matt off at the
+network as well; the panel says so.
 
 **Updates, backups and reporting carry on** while support is off: they're what keep the family's photos
 safe, and they don't need anyone to log in. Turning it back **on** restores the keys and SSH.
@@ -596,20 +646,20 @@ manifest is public and points at a tagged public release) and the next option.
 
 ### Leaving support entirely (`lunchbox release`)
 
-Matt read "off" as "they no longer want support". I'd keep that as a separate, deliberate step, because a
-customer may well want support off most of the time and on only when something breaks. Release is run
-with the customer (or from the panel, with a typed confirmation) and:
+A separate, deliberate step from "off" (decided), because a customer may want support off most of the time
+and on only when something breaks. Because the box already lives in the customer's tailnet, **nothing
+changes for the family's devices**. Release is run from the panel (with a typed confirmation) or by Matt
+at the customer's request, and:
 
-1. moves the box out of the support tailnet into the customer's own (`tailscale logout`, then
-   `tailscale up`, which shows a sign-in link on the panel for the customer to open); the app addresses
-   change to their tailnet's name, so the phone apps need the new address (the panel shows them);
-2. removes Matt's SSH keys for good, deletes the box's Healthchecks check (or points reporting at the
-   customer's own URL, or turns it off), and turns the support switch off;
-3. asks: **keep getting signed updates** from the stable channel (recommended: it needs no access to
-   the box), or stop updates and manage the box themselves from then on, like a DIY box.
+1. removes Matt's SSH keys for good and turns the support switch off permanently;
+2. asks the customer to **remove the share** to Matt's tailnet (the panel links to the right page), and
+   Matt removes it from his side too;
+3. deletes the box's Healthchecks check (or points reporting at the customer's own URL, or turns it off);
+4. asks: **keep getting signed updates** from the stable channel (recommended: it needs no access to the
+   box), or stop updates and manage the box themselves from then on, like a DIY box.
 
-The box is then exactly a DIY box. Nothing the customer relies on (backups, their B2 account, their rclone
-passwords) depended on Matt, which is why B2 is in the customer's name (§8).
+The box is then exactly a DIY box. Nothing the customer relies on (their tailnet, their B2 account, their
+rclone passwords) depended on Matt.
 
 ### Cloudflare Tunnel (documented fallback, not installed by default)
 
@@ -680,7 +730,7 @@ lunchbox/
 ├── keys/                    minisign public keys (primary and backup). Never secret keys
 ├── installer/               preseed.cfg, build-iso.sh, box.env.example
 ├── tools/                   For Matt's laptop: make-manifest.sh (resolve digests), sign.sh, promote.sh
-│                            (canary → pilot → stable), new-box.sh (box ID, channel, Healthchecks check, over Tailscale SSH)
+│                            (canary → pilot → stable), new-box.sh (box ID, channel, Healthchecks check, over SSH)
 ├── docs/                    cloudflare-tunnel.md, handover.md (printed sheet template), support.md, privacy.md
 └── tests/
     ├── unit/                bats: manifest checks, version paths, journal and rollback logic with docker stubbed out
@@ -725,7 +775,7 @@ domains and fails if there are any.
 | VM: `proxmox-lxc` | Before each release | Proxmox VE installed in a test VM (LXCs need no nested virtualisation), a guides-style Debian 13 LXC, then the install, update and failure scenarios again, with rollback through `pct snapshot`. Plus `lunchbox import` from a guides-style CT with seeded data |
 | VM: extras | Before each release | Enable each extra on an installed box, update with all of them enabled, disable one and check its data is still there, enable it again |
 | VM: reboot and OS updates | Before each release | Run unattended-upgrades by hand, reboot, everything comes back, the heartbeat shows the reboot |
-| Tailscale | Manual, at the spike and when Tailscale changes | A test tailnet with an ephemeral tagged key: join, `serve`, share to a second test account |
+| Tailscale | Manual, at the spike and when Tailscale changes | A test tailnet with an ephemeral tagged key: join, `serve`, move the box to a second test tailnet with `logout` / `up`, share it back, SSH over the share |
 | Hardware | Every sold box, before it ships | Install from USB on the real box, SMART checks on both disks, a 24-hour burn-in with the heartbeat green, restore test, handover sheet printed |
 
 The canary (Matt's family server) and the pilot (his brother's box) are the last layer: real data, real
@@ -823,23 +873,20 @@ database, Memos' data), enabling them in CT 103 first.
 | Q13 | Admins | **App admin accounts are never everyday accounts, in any app**, and no family member is an admin. Family members are added and removed through the support panel (§3) |
 | Q14 | Docker | **Debian's `docker.io`**: same engine and speed, less upkeep (§2) |
 
+### Fifth review (19 Dec 2026)
+
+| # | Question | Outcome |
+|---|---|---|
+| Own apps | People running their own apps alongside | Supported on both targets: an "own apps" area with guaranteed resources for the family apps on plain Debian, and separate containers on Proxmox (§2, "Running your own apps alongside") |
+| Leaving support | Doesn't moving tailnets mean reconfiguring every device? | Yes, so the design is **reversed**: the box lives in the customer's tailnet from handover and is shared *to* Matt. Leaving support is removing the share; no device changes (§7) |
+
 ### Still open
 
-- **D. Proxmox or plain Debian on your own server?** For a box that only runs the family apps, plain
-  Debian is simpler, and that's why sold boxes use it. Your server isn't only that, which is the reason
-  to keep Proxmox there:
-  - **It hosts other projects:** CT 101 (Wallet), CT 102 (clown-car's local AI), and the planned dev LXC
-    kept off the family tailnet. Proxmox keeps each in its own container with its own CPU and memory
-    limit, so clown-car can never starve the family apps (its own notes make that a hard rule), and each
-    has its own backups and snapshots.
-  - **Changing means rebuilding the server:** reinstall the SSD with Debian, then rehome Wallet and
-    clown-car as Docker apps or services on the same system, with Docker or systemd limits instead of
-    container limits. Photos and files on the HDD survive, but it's a weekend, not an evening.
-  - **Guide readers run Proxmox**, so the `proxmox-lxc` target is useful beyond your server.
-
-  **What plain Debian on your server would gain:** Lunchbox would have one target instead of two. Build
-  step 7 and the `proxmox-lxc` test layer go away, and the canary runs exactly what customers run.
-
-  **My recommendation: keep Proxmox on your server**, because of the other projects. Choose plain Debian
-  only if you'd rather move Wallet and clown-car elsewhere (or onto the same Debian) to get the simpler,
-  single-target Lunchbox.
+- **D. Your own server: keep Proxmox?** Recommended, and the own-apps question makes the case stronger:
+  `proxmox-lxc` is now the route for anyone who wants things split into separate containers, not just
+  your server, so it gets built either way. Your server keeps Wallet, clown-car and the dev LXC as they
+  are. OK to settle on that?
+- **E. A Proxmox option for sold boxes?** For customers who want to run their own containers, the
+  installer could later set up Proxmox itself unattended (its automated installer), then Lunchbox in an
+  LXC. Recommended: not for the first boxes. Start with plain Debian and its own-apps area, and offer a
+  Proxmox box once the `proxmox-lxc` target has run on your server for a while. Agree?
