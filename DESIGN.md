@@ -819,8 +819,10 @@ server on the host. A test VM is given that public key, never the real one.
 3. `lunchbox install` for Immich, Nextcloud, Collabora and Homepage on the `debian` target; VM install tests
    (built 20 Dec 2026: `bin/lunchbox install|status|health`, `lib/` config, system, disks, compose and
    tailscale, `apps/<app>/app.sh` and compose templates, `tools/make-manifest.sh`, `tests/vm/run.sh install`.
-   The VM test installs with Tailscale off; joining and `tailscale serve` get their first real run on the
-   canary or a test box with the `lunch-lady` tailnet, which needs MagicDNS and HTTPS certificates on).
+   `tests/vm/run.sh tailscale` (manual, needs a tagged key) installs joining the `lunch-lady` tailnet:
+   tagged, no key expiry, key file deleted, tailnet DNS ignored, apps over HTTPS with `tailscale serve`
+   from the box and from Matt's laptop; 10 passed on 20 Dec 2026. The tailnet needs MagicDNS and HTTPS
+   certificates on, and the first request on each port waits for its certificate).
 4. The updater with rollback; VM update and failure tests.
 5. Backup (`backup setup`) and restore; heartbeat and reporting.
 6. Optional extras (`enable` / `disable`): Navidrome, Memos, Jellyfin.

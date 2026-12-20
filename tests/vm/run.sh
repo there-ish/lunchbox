@@ -4,6 +4,7 @@
 #
 #   tests/vm/run.sh install          install on a fresh VM, check it, re-run, reboot, check again
 #   tests/vm/run.sh install --twice  …then a second fresh VM must give the same fingerprint
+#   tests/vm/run.sh tailscale        install joining a real tailnet; apps over HTTPS (manual: needs a key)
 #   tests/vm/run.sh check <vm>       just the checks, on a test VM that's already installed
 #
 # Every VM and disk it makes is removed on exit, pass or fail.
@@ -42,9 +43,10 @@ make_release() {
   tar -cf "$RUN/lunchbox.tar" --exclude-vcs --exclude=./spike --exclude=./tests -C "$REPO" .
 }
 
-# install_box <vm>: copies the release in and runs lunchbox install with a test box.env.
+# install_box <vm> [box.env lines]: copies the release in and runs lunchbox install with a test box.env.
+# The default box has Tailscale off and a made-up domain.
 install_box() {
-  local vm=$1
+  local vm=$1 boxenv=${2:-$'DOMAIN=lunchbox-test.invalid\nTAILSCALE=off'}
   vm_copy "$vm" "$RUN/lunchbox.tar" /tmp/lunchbox.tar
   vm_copy "$vm" "$RUN/stable.json" /tmp/stable.json
   vm_copy "$vm" "$RUN/stable.json.minisig" /tmp/stable.json.minisig
@@ -59,12 +61,11 @@ CHANNEL=stable
 TZ=Australia/Perth
 FAMILY_NAME=Test
 PHONE_REGION=AU
-DOMAIN=lunchbox-test.invalid
 STATE_DEVICE=/dev/vdb
 DATA_DEVICE=/dev/vdc
-TAILSCALE=off
 MANIFEST_PUBKEYS=/root/test.pub
 EOF'
+  printf '%b\n' "$boxenv" | vm_ssh "$vm" 'sudo tee -a /etc/lunchbox/box.env >/dev/null'
   local start=$SECONDS
   vm_ssh "$vm" 'sudo /root/lunchbox-src/bin/lunchbox install --manifest /root/stable.json' \
     > "$RUN/$vm-install.log" 2>&1 || { tail -40 "$RUN/$vm-install.log"; return 1; }
@@ -148,10 +149,55 @@ scenario_install() {
   fi
 }
 
+# Tailscale (DESIGN.md §3, §7): the box joins the support tailnet with a tagged key, publishes the apps
+# with tailscale serve, and they answer over HTTPS at its tailnet name, from the box and from this laptop
+# (which must be on the same tailnet). Needs a reusable tagged key in LB_TEST_TS_KEY.
+scenario_tailscale() {
+  local vm=lunchbox-test-ts key=${LB_TEST_TS_KEY:-$HOME/.config/lunchbox/spike-authkey} name i
+  [[ -s $key ]] || { echo "no Tailscale key at $key"; FAIL=$((FAIL + 1)); return 1; }
+  vm_prepare
+  make_release
+  say "fresh VM: $vm"
+  VMS+=("$vm")
+  vm_up "$vm" 2233
+  vm_ssh "$vm" 'sudo install -d -m 700 /etc/lunchbox && sudo install -m 600 /dev/stdin /etc/lunchbox/tailscale-authkey' < "$key"
+  say "install, joining the tailnet"
+  install_box "$vm" "TAILSCALE=on\nTS_HOSTNAME=$vm" || { FAIL=$((FAIL + 1)); return 1; }
+  name=$(vm_ssh "$vm" 'tailscale status --json | jq -r ".Self.DNSName | rtrimstr(\".\")"')
+  echo "  box is $name"
+  check "joined as tag:lunchbox, no key expiry" vm_ssh "$vm" '
+    tailscale status --json | jq -e "(.Self.Tags | index(\"tag:lunchbox\")) and (.Self.KeyExpiry == null)" >/dev/null'
+  check "the key file was deleted after use" vm_ssh "$vm" '! sudo test -e /etc/lunchbox/tailscale-authkey'
+  check "the box ignores the tailnet's DNS settings" vm_ssh "$vm" '
+    sudo tailscale debug prefs | jq -e ".CorpDNS == false" >/dev/null'
+  check "apps use the tailnet name" vm_ssh "$vm" "
+    sudo docker exec -u www-data nextcloud php occ config:system:get trusted_domains 0 | grep -qx $name"
+  check "every app is healthy" vm_ssh "$vm" 'sudo lunchbox health'
+  # The first request for each port fetches the HTTPS certificate, which can take a minute.
+  check "the apps answer over HTTPS on the tailnet, from the box" vm_ssh "$vm" "
+    for i in \$(seq 30); do curl -fsS -m 20 -o /dev/null https://$name:8443/api/server/ping && break; sleep 5; done
+    curl -fsS -m 20 https://$name:8443/api/server/ping | grep -q pong &&
+    curl -fsS -m 20 https://$name/status.php | grep -q '\"installed\":true' &&
+    curl -fsS -m 20 https://$name:9443/hosting/discovery | grep -q wopi-discovery &&
+    curl -fsS -m 20 -o /dev/null https://$name:8000/"
+  check "the re-run makes no changes" vm_ssh "$vm" 'sudo lunchbox install 2>&1 | grep -q "nothing to do"'
+
+  say "from this laptop (switch it to the box's tailnet; waiting up to 10 min)"
+  for ((i = 0; i < 120; i++)); do
+    tailscale status --json 2>/dev/null | jq -e --arg n "$name" '.Peer[] | select(.DNSName == "\($n).")' >/dev/null && break
+    sleep 5
+  done
+  check "Immich over HTTPS from the laptop" sh -c "curl -fsS -m 20 https://$name:8443/api/server/ping | grep -q pong"
+  check "Nextcloud over HTTPS from the laptop" sh -c "curl -fsS -m 20 https://$name/status.php | grep -q '\"installed\":true'"
+  check "Homepage over HTTPS from the laptop" curl -fsS -m 20 -o /dev/null "https://$name:8000/"
+  vm_ssh "$vm" 'sudo tailscale logout' || true
+}
+
 case ${1:-} in
   install) shift; scenario_install "$@" || true ;;
+  tailscale) scenario_tailscale || true ;;
   check)   check_box "$2" ;;   # the checks alone, on a VM that's already installed (for development)
-  *) sed -n '2,8s/^# \{0,1\}//p' "$0"; exit 2 ;;
+  *) sed -n '2,10s/^# \{0,1\}//p' "$0"; exit 2 ;;
 esac
 say "$PASS passed, $FAIL failed (logs in $RUN)"
 (( FAIL == 0 ))
