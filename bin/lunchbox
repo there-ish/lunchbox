@@ -39,6 +39,8 @@
 #   lunchbox panel-password                set the support panel's password (asks twice)
 #   lunchbox release [--report off|keep|<url>] [--updates keep|stop]
 #                                          leave support for good; the box becomes a DIY box
+#   lunchbox set <KEY> <value>             change one box.env setting (BOX_ID, CHANNEL, REPORT_URL, TZ,
+#                                          FAMILY_NAME, PHONE_REGION); then lunchbox install applies it
 #   lunchbox status [--fingerprint]        versions and health; --fingerprint prints what every box shares
 #   lunchbox health                        exits 0 if every app is healthy
 #   lunchbox version
@@ -863,6 +865,23 @@ EOF
   log "last step: remove the share in your Tailscale console (Machines → $(hostname) → Share → remove the support tailnet)"
 }
 
+# The settings `lunchbox set` may change, each checked the way config_load checks it.
+cmd_set() {
+  local key=${1:-} val=${2-}
+  [[ $# == 2 ]] || die "set <KEY> <value> (an empty value: \"\")"
+  case $key in
+    BOX_ID) [[ $val =~ ^[a-z0-9-]*$ ]] || die "BOX_ID: a-z, 0-9 and - only" ;;
+    CHANNEL) [[ $val =~ ^(canary|pilot|stable)$ ]] || die "CHANNEL: canary, pilot or stable" ;;
+    REPORT_URL) [[ -z $val || $val =~ ^https://[^[:space:]]+$ ]] || die "REPORT_URL: an https:// URL, or empty" ;;
+    TZ) [[ -e /usr/share/zoneinfo/$val && -n $val ]] || die "TZ: a name from /usr/share/zoneinfo, such as Australia/Perth" ;;
+    FAMILY_NAME) family_name_ok "$val" || [[ -z $val ]] || die "FAMILY_NAME: up to 64 characters, no quotes" ;;
+    PHONE_REGION) [[ $val =~ ^([A-Z]{2})?$ ]] || die "PHONE_REGION: a two-letter country code, such as AU" ;;
+    *) die "set: BOX_ID, CHANNEL, REPORT_URL, TZ, FAMILY_NAME or PHONE_REGION" ;;
+  esac
+  config_set "$key" "$val" || exit 1
+  log "$key set; run lunchbox install to apply it"
+}
+
 cmd_panel_password() {
   local pw
   pw=$(read_new_password "Support panel password (at least 10 characters)") || die "no password"
@@ -940,8 +959,9 @@ case ${1:-} in
   release) shift; with_lock cmd_release "$@" ;;
   handover) shift; with_lock handover_run "$@" ;;
   panel-password) cmd_panel_password ;;
+  set)     shift; with_lock cmd_set "$@" ;;
   status)  shift; cmd_status "$@" ;;
   health)  cmd_health ;;
   version) echo "$LUNCHBOX_VERSION" ;;
-  *) sed -n '3,44s/^# \{0,1\}//p' "$0"; exit 2 ;;
+  *) sed -n '3,46s/^# \{0,1\}//p' "$0"; exit 2 ;;
 esac

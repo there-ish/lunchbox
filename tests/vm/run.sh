@@ -11,6 +11,7 @@
 #   tests/vm/run.sh import           a guides-built server's HDD taken over by Lunchbox, then undone
 #   tests/vm/run.sh support          family members, admin logins, the support switch and release
 #   tests/vm/run.sh handover         handover answered as a family would; the support panel
+#   tests/vm/run.sh stick            build the installer ISO, install a UEFI machine from it, untouched
 #   tests/vm/run.sh tailscale        install joining a real tailnet; apps over HTTPS (manual: needs a key)
 #   tests/vm/run.sh check <vm>       just the checks, on a test VM that's already installed
 #
@@ -812,6 +813,65 @@ scenario_handover() {
   check "install afterwards changes nothing" install_unchanged "$vm"
 }
 
+# --- the installer stick (DESIGN.md §3 "Two ways in", §10 "VM: install") ----------------------------------
+
+# wait_until <seconds> <command…>
+wait_until() {
+  local limit=$1 start=$SECONDS
+  shift
+  until "$@" >/dev/null 2>&1; do (( SECONDS - start < limit )) || return 1; sleep 20; done
+}
+stick_firstboot_done() { stick_ssh "$1" '! test -e /var/lib/lunchbox-firstboot/pending'; }
+
+scenario_stick() {
+  local vm=lunchbox-test-st t
+  vm_prepare
+  make_release || return 1
+  command -v xorriso >/dev/null || { echo "  FAIL  needs xorriso and debian-keyring (sudo apt install xorriso debian-keyring)"; FAIL=$((FAIL + 1)); return 1; }
+  t=$RUN/stick
+  mkdir -p "$t/lunchbox"
+  tar -xf "$RUN/lunchbox.tar" -C "$t/lunchbox"
+  tar -czf "$RUN/release.tar.gz" -C "$t" lunchbox
+  printf '%s\n' DOMAIN=lunchbox-test.invalid TAILSCALE=off TZ=Australia/Perth FAMILY_NAME=Test PHONE_REGION=AU \
+    MANIFEST_PUBKEYS=/etc/lunchbox/test.pub > "$RUN/stick-box.env"
+  say "a test stick: the release, the test manifest and key, the test SSH key as support's; no Tailscale key"
+  installer/build-iso.sh --support-keys "$LB_TEST_KEY.pub" --no-tailscale --release "$RUN/release.tar.gz" \
+    --test-manifest "$RUN/stable.json" --test-pubkey "$RUN/test.pub" --box-env "$RUN/stick-box.env" --serial \
+    --out "$RUN/stick.iso" > "$RUN/build-iso.log" 2>&1 || { tail -20 "$RUN/build-iso.log"; FAIL=$((FAIL + 1)); return 1; }
+  check "the stick built" test -s "$RUN/stick.iso"
+
+  say "an empty UEFI machine, two disks, booted from the stick: nobody touches it"
+  VMS+=("$vm")
+  vm_up_stick "$vm" 2243 "$RUN/stick.iso"
+  local start=$SECONDS
+  check "Debian installed itself, and support's key logs in" wait_until 3600 stick_ssh "$vm" true
+  echo "  Debian's install took $(( (SECONDS - start) / 60 )) min"
+  check "the first-boot install finished" wait_until 5400 stick_firstboot_done "$vm"
+  echo "  install to the end of first boot took $(( (SECONDS - start) / 60 )) min"
+  stick_ssh "$vm" 'sudo cat /var/log/lunchbox-firstboot.log' > "$RUN/$vm-firstboot.log" 2>&1 || true
+  check "every app healthy" stick_ssh "$vm" 'sudo lunchbox health'
+  check "the system on the smaller disk (the SSD), app state in its own Btrfs partition there" stick_ssh "$vm" '
+    root=$(lsblk -no PKNAME "$(findmnt -no SOURCE /)"); st=$(readlink -f /dev/disk/by-partlabel/lunchbox-state)
+    [[ $root == vda && $(lsblk -no PKNAME "$st") == vda && $(lsblk -no FSTYPE "$st") == btrfs ]] &&
+    findmnt -no SOURCE /srv/lunchbox/state | grep -q "^$st"'
+  check "photos and files on the larger disk (the HDD), ext4" stick_ssh "$vm" '
+    src=$(readlink -f "$(findmnt -no SOURCE /srv/lunchbox/data)"); [[ $src == /dev/vdb && $(lsblk -dno FSTYPE "$src") == ext4 ]]'
+  check "booted with UEFI" stick_ssh "$vm" 'test -d /sys/firmware/efi'
+  check "the lunchbox user has no password; root has none either" stick_ssh "$vm" '
+    [[ $(sudo passwd -S lunchbox | cut -d" " -f2) =~ ^(L|NP)$ && $(sudo passwd -S root | cut -d" " -f2) =~ ^(L|NP)$ ]]'
+  check "no password or root logins over SSH" stick_ssh "$vm" 'sudo sshd -T | grep -qx "passwordauthentication no" && sudo sshd -T | grep -qx "permitrootlogin no"'
+  check "support is on, with the stick's keys" stick_ssh "$vm" 'sudo lunchbox support status | grep -qx "support: on"'
+  check "box.env from the stick: channel, disks, the test's extras" stick_ssh "$vm" '
+    sudo grep -qx CHANNEL=stable /etc/lunchbox/box.env && sudo grep -qx STATE_DEVICE=/dev/disk/by-partlabel/lunchbox-state /etc/lunchbox/box.env &&
+    sudo grep -q "^DATA_DEVICE=/dev/" /etc/lunchbox/box.env && sudo grep -qx FAMILY_NAME=Test /etc/lunchbox/box.env'
+  check "install again changes nothing" stick_ssh "$vm" 'sudo lunchbox install 2>&1 | grep -q "nothing to do"'
+  stick_ssh "$vm" 'sudo systemctl reboot' || true
+  sleep 30
+  check "after a reboot: everything back, and first boot doesn't run again" wait_until 600 stick_ssh "$vm" '
+    sudo lunchbox health && ! test -e /var/lib/lunchbox-firstboot/pending &&
+    [[ $(sudo grep -c "first boot: installing" /var/log/lunchbox-firstboot.log) == 1 ]]'
+}
+
 case ${1:-} in
   install) shift; scenario_install "$@" || true ;;
   tailscale) scenario_tailscale || true ;;
@@ -822,8 +882,9 @@ case ${1:-} in
   import)  scenario_import || true ;;
   support) scenario_support || true ;;
   handover) scenario_handover || true ;;
+  stick)   scenario_stick || true ;;
   check)   check_box "$2" ;;   # the checks alone, on a VM that's already installed (for development)
-  *) sed -n '2,17s/^# \{0,1\}//p' "$0"; exit 2 ;;
+  *) sed -n '2,18s/^# \{0,1\}//p' "$0"; exit 2 ;;
 esac
 say "$PASS passed, $FAIL failed (logs in $RUN)"
 (( FAIL == 0 ))

@@ -834,13 +834,15 @@ lunchbox/
 │   ├── homepage/            compose template and config (widgets use read-only keys, as in the guides)
 │   ├── navidrome/  jellyfin/   optional extras: the same shape (enable and disable are in lib/extras.sh)
 ├── panel/                   the support panel (Python standard library only): status, support on/off, release
-├── system/                  systemd units and timers (update, heartbeat, backup, firstboot), and
+├── system/                  systemd units and timers (update, heartbeat, backup, the panel), and
 │                            lunchbox-vm@.service, the locked-down QEMU service for isolated VMs,
 │                            unattended-upgrades config, daemon.json, sysctl, journald limits
 ├── channels/                the signed manifests: canary, pilot and stable, each with its .minisig
 ├── keys/                    minisign public keys (primary and backup). Never secret keys
-├── installer/               preseed.cfg, build-iso.sh, box.env.example
-├── tools/                   For Matt's laptop: make-manifest.sh (resolve digests), sign.sh, promote.sh
+├── installer/               build-iso.sh, preseed.cfg, pick-disk.sh (which disk is which), late.sh, the
+│                            first-boot service and script, box.env.example
+├── tools/                   For Matt's laptop: keygen.sh (signing keys, once), make-manifest.sh (resolve
+│                            digests), make-release.sh (tarball, tag, GitHub release), sign.sh, promote.sh
 │                            (canary → pilot → stable), new-box.sh (box ID, channel, Healthchecks check, over SSH)
 ├── docs/                    cloudflare-tunnel.md, handover.md (printed sheet template), support.md, privacy.md
 └── tests/
@@ -947,9 +949,12 @@ server on the host. A test VM is given that public key, never the real one.
    passed on 21 Dec 2026. The import test found that Immich's own backups dump the one database, so they're
    loaded into `immich`, not `postgres`).
 8. Installer ISO, handover, support panel and `release`, `tools/` (make, sign, promote, new-box).
-   (In progress: family members, `admin-login`, the support switch, `release`, `handover` and the panel
-   are built, with unit tests and the VM scenarios `support` and `handover`. Still to build: the
-   installer ISO and first boot, `tools/new-box.sh`, and the release tools.)
+   (In progress, 21 Dec 2026. Built, with unit tests: family members, `admin-login`, the support switch,
+   `release`, `handover`, the panel, `lunchbox set`; the stick (`installer/build-iso.sh`, `preseed.cfg`,
+   `pick-disk.sh`, `late.sh`, the first-boot service); `tools/keygen.sh`, `sign.sh`, `promote.sh`,
+   `make-release.sh` and `new-box.sh`. VM scenarios `support`, `handover` and `stick` (an empty UEFI
+   machine installed from the built ISO, untouched) to run. The real signing keys aren't made yet: Matt
+   runs `tools/keygen.sh`.)
 9. **Rollout:** move Matt's server onto Lunchbox (the canary; §12); build the brother's OptiPlex and burn
    it in at Matt's on the canary channel; hand it over as the pilot.
 10. **Once the first release is public:** add a note to the start of the Family Cloud guides recommending

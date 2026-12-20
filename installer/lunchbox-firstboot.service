@@ -1,0 +1,15 @@
+[Unit]
+Description=Lunchbox: the first-boot install (DESIGN.md §3)
+After=network-online.target
+Wants=network-online.target
+ConditionPathExists=/var/lib/lunchbox-firstboot/pending
+
+[Service]
+Type=oneshot
+ExecStart=/var/lib/lunchbox-firstboot/firstboot.sh
+TimeoutStartSec=6h
+StandardOutput=journal+console
+StandardError=journal+console
+
+[Install]
+WantedBy=multi-user.target

@@ -109,3 +109,34 @@ ping_up() {
   sleep 1
 }
 ping_down() { [[ -f $1.pid ]] && kill "$(cat "$1.pid")" 2>/dev/null; rm -f "$1.pid"; }
+
+# vm_up_stick <name> <ssh port> <iso>: a fresh, empty UEFI machine like a box (a 40 GB "SSD" and a 60 GB
+# "HDD", no cloud image), booting the installer ISO. It installs itself; nothing waits for it here.
+# Reached afterwards as the lunchbox user with the test key (the stick carries its public half).
+vm_up_stick() {
+  local name=$1 port=$2 iso=$3 dir
+  dir=$(_vm_dir "$name")
+  rm -rf "$dir"
+  mkdir -p "$dir"
+  echo "$port" > "$dir/port"
+  qemu-img create -q -f qcow2 "$dir/ssd.qcow2" 40G
+  qemu-img create -q -f qcow2 "$dir/hdd.qcow2" 60G
+  cp /usr/share/OVMF/OVMF_VARS_4M.fd "$dir/vars.fd"
+  qemu-system-x86_64 -enable-kvm -cpu host -smp 4 -m "${LB_TEST_MEM:-7168}" -name "$name" \
+    -machine q35 \
+    -drive if=pflash,format=raw,readonly=on,file=/usr/share/OVMF/OVMF_CODE_4M.fd \
+    -drive if=pflash,format=raw,file="$dir/vars.fd" \
+    -drive file="$dir/ssd.qcow2",if=none,id=ssd -device virtio-blk-pci,drive=ssd,bootindex=1 \
+    -drive file="$dir/hdd.qcow2",if=none,id=hdd -device virtio-blk-pci,drive=hdd \
+    -drive file="$iso",if=none,id=cd,media=cdrom,readonly=on -device ide-cd,drive=cd,bootindex=2 \
+    -nic user,model=virtio-net-pci,hostfwd=tcp:127.0.0.1:"$port"-:22 \
+    -display none -daemonize -pidfile "$dir/qemu.pid" -serial file:"$dir/console.log"
+}
+
+# stick_ssh <name> <command…>: as the lunchbox user, with the test key.
+stick_ssh() {
+  local name=$1
+  shift
+  ssh -q -i "$LB_TEST_KEY" -p "$(_vm_port "$name")" -o StrictHostKeyChecking=no -o BatchMode=yes \
+      -o UserKnownHostsFile=/dev/null -o ConnectTimeout=5 -o ServerAliveInterval=30 lunchbox@127.0.0.1 "$@"
+}
