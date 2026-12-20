@@ -48,9 +48,10 @@ for t in xorriso gpgv curl sha512sum; do command -v "$t" >/dev/null || die "need
 [[ -f $DEBIAN_KEYRING ]] || die "needs Debian's CD signing key: sudo apt install debian-keyring"
 [[ $channel =~ ^(canary|pilot|stable)$ ]] || die "--channel: canary, pilot or stable"
 [[ -s $support_keys ]] || die "--support-keys <file of SSH public keys> is needed"
+# (In a subshell: lib/ has its own die and log.)
 # shellcheck source=lib/support.sh
-LUNCHBOX_ETC=/nonexistent LUNCHBOX_VAR=/nonexistent source lib/support.sh
-support_keys_valid < "$support_keys" || die "$support_keys: every line must be an SSH public key (never a private key)"
+( LUNCHBOX_ETC=/nonexistent LUNCHBOX_VAR=/nonexistent source lib/support.sh && support_keys_valid < "$support_keys" ) ||
+  die "$support_keys: every line must be an SSH public key (never a private key)"
 if [[ -z $no_ts ]]; then
   [[ -s $ts_key ]] || die "--ts-key <file> is needed (or --no-tailscale, for a test stick)"
   grep -qE '^tskey-auth-[A-Za-z0-9-]+$' "$ts_key" || die "$ts_key doesn't hold a Tailscale auth key (tskey-auth-…)"
@@ -91,7 +92,9 @@ else
     echo "build-iso: note: uncommitted changes aren't on the stick (it takes the last commit)" >&2
   git archive --format=tar.gz --prefix=lunchbox/ HEAD > "$S/lunchbox.tar.gz"
 fi
-tar -tzf "$S/lunchbox.tar.gz" | grep -qx 'lunchbox/bin/lunchbox' || die "the release has no lunchbox/bin/lunchbox"
+mkdir "$WORK/check"
+tar -xzf "$S/lunchbox.tar.gz" -C "$WORK/check" --wildcards '*/bin/lunchbox' 2>/dev/null || true
+compgen -G "$WORK/check/*/bin/lunchbox" >/dev/null || die "the release has no bin/lunchbox"
 cp installer/pick-disk.sh installer/late.sh installer/firstboot.sh installer/lunchbox-firstboot.service "$S/"
 cp installer/preseed.cfg "$WORK/preseed.cfg"
 echo "$channel" > "$S/channel"
