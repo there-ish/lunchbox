@@ -918,7 +918,7 @@ memory cap (§2, level 2), instead of CT 102. **The public demo** goes in an iso
 
 ### Still open
 
-- The Tailscale plan for the support tailnet (§13). The support tailnet's GitHub org is `lunch-lady`. Waiting on: Matt
+- Nothing in the design. Before the first paid customer: the support tailnet's Tailscale plan (§13). The support tailnet's GitHub org is `lunch-lady`. Waiting on: Matt
   creating it, and the go-ahead to start the spike.
 
 ---
@@ -974,8 +974,7 @@ Script: `spike/tailscale.sh` (Tailscale 1.106.6 from its trixie apt repository).
 4. To do: the "customer" shares the box to the support tailnet; Matt's laptop reaches it there with plain
    SSH.
 
-**Open: Tailscale plan for the support tailnet.** A GitHub-organisation tailnet counts as business use and
-starts on a 14-day Enterprise trial. When the trial ends without a plan, the tailnet keeps working but
-can't add devices or create auth keys. Options: Tailscale's free plan for open-source GitHub
-organisations (ask Tailscale whether a support tailnet for a GPL project with paid support qualifies), or
-a paid plan for one user (tagged boxes aren't users).
+**Tailscale plan for the support tailnet.** A GitHub-organisation tailnet starts on a 14-day Enterprise
+trial; Matt chose the free Personal plan for now. The Personal plan is for non-commercial use, so before the
+first paid customer, move to a paid plan for one user (tagged boxes aren't users) or confirm with Tailscale
+that the free open-source GitHub plan covers it.
