@@ -918,7 +918,7 @@ memory cap (§2, level 2), instead of CT 102. **The public demo** goes in an iso
 
 ### Still open
 
-- Nothing in the design. The support tailnet's GitHub org is `lunch-lady`. Waiting on: Matt
+- The Tailscale plan for the support tailnet (§13). The support tailnet's GitHub org is `lunch-lady`. Waiting on: Matt
   creating it, and the go-ahead to start the spike.
 
 ---
@@ -959,10 +959,23 @@ scripts in `spike/`. The VM was deleted afterwards. The Tailscale part is still 
 - **Immich's own compose publishes port 2283 on every interface.** Lunchbox's templates bind it to
   `127.0.0.1`, as the guides do; the spike's level-3 control run showed why it matters.
 
-### Still to do: Tailscale (needs Matt)
+### Tailscale (partly done, 20 Dec 2026)
 
-1. Does Tailscale's sign-up offer the `lunch-lady` GitHub organisation as the tailnet's identity?
-2. A tagged, reusable, pre-approved key: a box joins with it as `tag:lunchbox`, with no key expiry.
-3. Handover: the box leaves the support tailnet (`tailscale logout`) and joins a "customer" tailnet with a
-   sign-in link, unattended apart from the sign-in.
-4. The "customer" shares the box to the support tailnet; Matt's laptop reaches it there with plain SSH.
+Script: `spike/tailscale.sh` (Tailscale 1.106.6 from its trixie apt repository).
+
+1. **Passed.** Tailscale's GitHub sign-up offers the `lunch-lady` organisation once GitHub has granted
+   Tailscale access to it (GitHub → Authorized OAuth Apps → Tailscale → Grant). Only an org owner can create
+   the tailnet.
+2. **Passed.** A key generated with the tag switched on joins the box as `tag:lunchbox` with no key expiry.
+   A key made without the tag joins as Matt's user with a 180-day expiry, so `install` must check
+   `Self.Tags` after joining and stop if the tag is missing. The tag's owner is `autogroup:admin`.
+3. To do: handover (`tailscale logout`, then `tailscale up --reset` with a sign-in link into a "customer"
+   tailnet).
+4. To do: the "customer" shares the box to the support tailnet; Matt's laptop reaches it there with plain
+   SSH.
+
+**Open: Tailscale plan for the support tailnet.** A GitHub-organisation tailnet counts as business use and
+starts on a 14-day Enterprise trial. When the trial ends without a plan, the tailnet keeps working but
+can't add devices or create auth keys. Options: Tailscale's free plan for open-source GitHub
+organisations (ask Tailscale whether a support tailnet for a GPL project with paid support qualifies), or
+a paid plan for one user (tagged boxes aren't users).
