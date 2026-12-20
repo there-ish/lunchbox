@@ -1,0 +1,10 @@
+[Unit]
+Description=Lunchbox: nightly backup, before the 02:00 update window
+
+[Timer]
+OnCalendar=*-*-* 01:00:00
+RandomizedDelaySec=30min
+Persistent=true
+
+[Install]
+WantedBy=timers.target

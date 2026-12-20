@@ -1,0 +1,10 @@
+[Unit]
+Description=Lunchbox: daily heartbeat, after the night's backup and update
+
+[Timer]
+OnCalendar=*-*-* 07:00:00
+RandomizedDelaySec=1h
+Persistent=true
+
+[Install]
+WantedBy=timers.target

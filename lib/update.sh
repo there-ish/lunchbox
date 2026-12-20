@@ -25,6 +25,7 @@ update_result() {
   ensure_dir "$LUNCHBOX_VAR" 0755
   jq -n --arg r "$1" --arg s "${2:-}" --arg d "${3:-}" --arg t "$(now_iso)" \
     '{result: $r, serial: ($s | tonumber? // null), detail: $d, time: $t}' | write_atomic "$UPDATE_RESULT_FILE"
+  case $1 in ok|up-to-date|waiting) now_iso | write_atomic "$LUNCHBOX_VAR/last-update-check" ;; esac
   log "update: $1${3:+ ($3)}"
 }
 

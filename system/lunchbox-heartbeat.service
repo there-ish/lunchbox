@@ -1,0 +1,8 @@
+[Unit]
+Description=Lunchbox: daily report to REPORT_URL
+After=network-online.target docker.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/lunchbox heartbeat

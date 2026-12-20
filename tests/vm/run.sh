@@ -5,6 +5,7 @@
 #   tests/vm/run.sh install          install on a fresh VM, check it, re-run, reboot, check again
 #   tests/vm/run.sh install --twice  …then a second fresh VM must give the same fingerprint
 #   tests/vm/run.sh update           install release 1, then every failure case and the real update
+#   tests/vm/run.sh backup           back up a box, lose it, restore onto a fresh one
 #   tests/vm/run.sh tailscale        install joining a real tailnet; apps over HTTPS (manual: needs a key)
 #   tests/vm/run.sh check <vm>       just the checks, on a test VM that's already installed
 #
@@ -22,6 +23,7 @@ PASS=0 FAIL=0
 cleanup() {
   local v
   for v in "${VMS[@]}"; do vm_down "$v"; done
+  ping_down "$RUN/pings.jsonl"
   if [[ -n $(vm_leftovers) ]]; then echo "LEFTOVER TEST VMS:"; vm_leftovers; exit 1; fi
 }
 [[ ${1:-} == check ]] || trap cleanup EXIT
@@ -102,7 +104,7 @@ check_box() {
     sudo docker exec immich_postgres psql -U postgres -d immich -tAc "select value from system_metadata where key = \$\$system-config\$\$" | jq -e ".storageTemplate.enabled == true" >/dev/null'
   check "Nextcloud's apps at the pinned versions" vm_ssh "$vm" '
     have=$(sudo docker exec -u www-data nextcloud php occ app:list --output=json)
-    for a in calendar contacts richdocuments; do
+    for a in calendar contacts notes richdocuments; do
       want=$(sudo jq -r ".apps.nextcloud.nc_apps.$a.version" /var/lib/lunchbox/manifest.json)
       [[ $(jq -r ".enabled.$a" <<<"$have") == "$want" ]] || exit 1; done'
   check "Nextcloud reaches Collabora inside the box" vm_ssh "$vm" '
@@ -315,12 +317,96 @@ scenario_update() {
   check "healthy after a reboot" vm_ssh "$vm" 'for i in $(seq 60); do sudo lunchbox health >/dev/null && exit 0; sleep 5; done; exit 1'
 }
 
+# --- backup and restore (DESIGN.md §10, "VM: backup") ------------------------------------------------
+
+last_ping() { tail -1 "$RUN/pings.jsonl" 2>/dev/null; }
+
+scenario_backup() {
+  local a=lunchbox-test-bk1 b=lunchbox-test-bk2 share=$LB_TEST_WORK/offsite p1 p2 env
+  vm_prepare
+  make_release
+  rm -rf "$share"; mkdir -p "$share"
+  ping_up "$RUN/pings.jsonl" 8765
+  env=$'DOMAIN=lunchbox-test.invalid\nTAILSCALE=off\nBOX_ID=lb-test\nREPORT_URL=http://10.0.2.2:8765/ping/lb-test'
+
+  say "fresh VM: $a, installed, with test data; a folder on the laptop stands in for the B2 bucket"
+  VMS+=("$a")
+  LB_TEST_SHARE=$share vm_up "$a" 2235
+  install_box "$a" "$env" || { FAIL=$((FAIL + 1)); return 1; }
+  vm_copy "$a" tests/vm/box-data.sh /tmp/box-data.sh
+  vm_ssh "$a" 'sudo install -m 700 /tmp/box-data.sh /root/box-data.sh && sudo /root/box-data.sh seed'
+  vm_mount_offsite "$a"
+
+  say "the heartbeat, before backup is set up"
+  vm_ssh "$a" 'sudo lunchbox heartbeat' >> "$RUN/$a-heartbeat.log" 2>&1 || true
+  check "pinged /fail" test "$(last_ping | jq -r .path)" == /ping/lb-test/fail
+  check "because there's no backup" bash -c "last_ping() { tail -1 '$RUN/pings.jsonl'; }; last_ping | jq -e '.body.problems == [\"backup: not configured\"]' >/dev/null"
+  check "versions and disks in the report" bash -c "tail -1 '$RUN/pings.jsonl' | jq -e '.body.apps.immich == \"v3.4.3\" and .body.box == \"lb-test\" and (.body.disk.data_free_pct > 0)' >/dev/null"
+
+  say "backup setup, as at handover"
+  vm_ssh "$a" 'sudo lunchbox backup setup --folder /mnt/offsite' > "$RUN/$a-backup-setup.log" 2>&1 || true
+  p1=$(awk '/Backup password 1:/ {print $NF}' "$RUN/$a-backup-setup.log")
+  p2=$(awk '/Backup password 2:/ {print $NF}' "$RUN/$a-backup-setup.log")
+  check "the sheet shows two different passwords" bash -c "[[ -n '$p1' && -n '$p2' && '$p1' != '$p2' ]]"
+  check "the first upload read back" grep -q "read back correctly" "$RUN/$a-backup-setup.log"
+  check "the timers are on" vm_ssh "$a" 'systemctl is-enabled -q lunchbox-backup.timer lunchbox-heartbeat.timer lunchbox-verify.timer'
+
+  say "the nightly backup"
+  vm_ssh "$a" 'sudo systemctl start lunchbox-backup.service' || true
+  check "finished ok" vm_ssh "$a" '[[ $(sudo jq -r .result /var/lib/lunchbox/last-backup.json) == ok ]]'
+  check "both databases dumped" vm_ssh "$a" 'sudo test -s /srv/lunchbox/data/dbdumps/nightly/immich.sql.gz -a -s /srv/lunchbox/data/dbdumps/nightly/nextcloud.sql'
+  check "a snapshot of each app" vm_ssh "$a" '
+    for x in collabora nextcloud immich homepage; do sudo ls /srv/lunchbox/pool/@snapshots | grep -q "nightly-$x$" || exit 1; done'
+  check "the photos and files went up" test "$(find "$share" -type f | wc -l)" -gt 40
+  check "nothing readable in the bucket" bash -c "! grep -rqa -e 'Dump completed' -e 'family@test' -e 'lunchbox test 1' '$share' && ! find '$share' -name 'photos' -o -name '*.jpg' | grep -q ."
+  check "the restore test passes" vm_ssh "$a" 'sudo lunchbox backup --verify'
+  vm_ssh "$a" 'sudo lunchbox heartbeat' >> "$RUN/$a-heartbeat.log" 2>&1 || true
+  check "the heartbeat is ok now" test "$(last_ping | jq -r .path)" == /ping/lb-test
+  check "nothing about the family's content was reported" bash -c "! grep -qE 'family|\\.jpg|doc[0-9]' '$RUN/pings.jsonl'"
+  vm_ssh "$a" 'sudo tar -C /root -cf - test-data' > "$RUN/test-data.tar"
+
+  say "the box is lost"
+  vm_down "$a"
+
+  say "a fresh VM: $b, installed, then restored from the backup"
+  VMS+=("$b")
+  LB_TEST_SHARE=$share vm_up "$b" 2236
+  install_box "$b" "$env" || { FAIL=$((FAIL + 1)); return 1; }
+  vm_mount_offsite "$b"
+  printf 'wrong-1\nwrong-2\n' | vm_ssh "$b" 'sudo lunchbox restore --folder /mnt/offsite' > "$RUN/$b-restore-wrong.log" 2>&1 || true
+  check "wrong passwords: refused, nothing changed" grep -q "nothing readable" "$RUN/$b-restore-wrong.log"
+  local start=$SECONDS
+  printf '%s\n%s\n' "$p1" "$p2" | vm_ssh "$b" 'sudo lunchbox restore --folder /mnt/offsite' > "$RUN/$b-restore.log" 2>&1 ||
+    tail -30 "$RUN/$b-restore.log"
+  echo "  restore took $(( (SECONDS - start) / 60 )) min $(( (SECONDS - start) % 60 )) s"
+  check "restored" grep -q "restore: done" "$RUN/$b-restore.log"
+  vm_copy "$b" "$RUN/test-data.tar" /tmp/test-data.tar
+  vm_copy "$b" tests/vm/box-data.sh /tmp/box-data.sh
+  vm_ssh "$b" 'sudo install -m 700 /tmp/box-data.sh /root/box-data.sh && sudo tar -C /root -xf /tmp/test-data.tar'
+  check "every app healthy" vm_ssh "$b" 'sudo lunchbox health'
+  check "every photo and file back, byte for byte, the family's logins working" data_ok "$b"
+  check "Immich counts the 20 photos" vm_ssh "$b" '[[ $(curl -fs -H "x-api-key: $(sudo cat /etc/lunchbox/secrets/immich-api-key)" http://127.0.0.1:2283/api/server/statistics | jq .photos) == 20 ]]'
+  check "install afterwards changes nothing" install_unchanged "$b"
+  check "backups carry on into the same bucket" vm_ssh "$b" 'sudo lunchbox backup >/dev/null 2>&1 && [[ $(sudo jq -r .result /var/lib/lunchbox/last-backup.json) == ok ]]'
+  vm_ssh "$b" 'sudo lunchbox heartbeat' >> "$RUN/$b-heartbeat.log" 2>&1 || true
+  check "the heartbeat is ok" test "$(last_ping | jq -r .path)" == /ping/lb-test
+  check "Nextcloud Notes is there for the family" vm_ssh "$b" 'sudo docker exec -u www-data nextcloud php occ app:list --output=json | jq -e .enabled.notes >/dev/null'
+
+  say "the backup gets damaged"
+  find "$share" -type f -size +2k -exec sh -c 'printf X | dd of="$1" bs=1 seek=1000 conv=notrunc status=none' _ {} \;
+  check "the restore test notices" vm_ssh "$b" '! sudo lunchbox backup --verify'
+  vm_ssh "$b" 'sudo lunchbox heartbeat' >> "$RUN/$b-heartbeat.log" 2>&1 || true
+  check "and the heartbeat fails, saying why" bash -c "tail -1 '$RUN/pings.jsonl' | jq -e '(.path | endswith(\"/fail\")) and (.body.problems[0] | startswith(\"backup: restore test failed\"))' >/dev/null"
+  rm -rf "$share"
+}
+
 case ${1:-} in
   install) shift; scenario_install "$@" || true ;;
   tailscale) scenario_tailscale || true ;;
   update)  scenario_update || true ;;
+  backup)  scenario_backup || true ;;
   check)   check_box "$2" ;;   # the checks alone, on a VM that's already installed (for development)
-  *) sed -n '2,11s/^# \{0,1\}//p' "$0"; exit 2 ;;
+  *) sed -n '2,12s/^# \{0,1\}//p' "$0"; exit 2 ;;
 esac
 say "$PASS passed, $FAIL failed (logs in $RUN)"
 (( FAIL == 0 ))

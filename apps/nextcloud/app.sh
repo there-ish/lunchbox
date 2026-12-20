@@ -184,3 +184,37 @@ nextcloud_count() {
   docker exec -e MYSQL_PWD="$(secret nextcloud-db-root)" nextcloud-db \
     mariadb -u root -N -B -e 'select count(*) from nextcloud.oc_filecache'
 }
+
+# --- backup and restore (DESIGN.md §8) --------------------------------------------------------------
+
+# Nightly, while Nextcloud runs: a consistent dump of its database (the guides' command).
+nextcloud_backup_dump() { # <dir>
+  docker exec -e MYSQL_PWD="$(secret nextcloud-db-root)" nextcloud-db \
+    mariadb-dump -u root --single-transaction --default-character-set=utf8mb4 nextcloud > "$1/nextcloud.sql.tmp" &&
+    tail -c 300 "$1/nextcloud.sql.tmp" | grep -q 'Dump completed' && mv "$1/nextcloud.sql.tmp" "$1/nextcloud.sql"
+}
+nextcloud_backup_excludes() { echo db; }
+
+_nc_db_ready() { docker exec -e MYSQL_PWD="$(secret nextcloud-db-root)" nextcloud-db mariadb -u root -e 'select 1' nextcloud; }
+
+# nextcloud_restore_db <dumps dir>: a new, empty database loaded from the dump. Only the database
+# container runs; the rest starts afterwards.
+nextcloud_restore_db() {
+  local dir
+  dir=$(app_dir nextcloud)
+  [[ -s $1/nextcloud.sql ]] || { warn "nextcloud: no database dump in the backup"; return 1; }
+  rm -rf "$dir/db"
+  disks_nocow "$dir/db"
+  compose nextcloud up -d db >/dev/null 2>&1 || return 1
+  wait_for 300 _nc_db_ready || { warn "nextcloud: the new database didn't start"; return 1; }
+  docker exec -i -e MYSQL_PWD="$(secret nextcloud-db-root)" nextcloud-db mariadb -u root nextcloud < "$1/nextcloud.sql"
+}
+
+# After a restore: the files on the data disk and the database agree again (Rebuild and Recovery §5).
+nextcloud_after_restore() {
+  chown -R 33:33 "$LUNCHBOX_DATA/files"
+  wait_for 900 nextcloud_installed || return 1
+  occ maintenance:mode --off >/dev/null 2>&1 || true
+  occ maintenance:data-fingerprint >/dev/null 2>&1 || true
+  occ files:scan --all >/dev/null 2>&1 || warn "nextcloud: the file scan after the restore failed"
+}

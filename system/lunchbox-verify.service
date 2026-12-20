@@ -1,0 +1,10 @@
+[Unit]
+Description=Lunchbox: monthly restore test (reads a sample of the backup back)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/lunchbox backup --verify
+Nice=10
+IOSchedulingClass=idle

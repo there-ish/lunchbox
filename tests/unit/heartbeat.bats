@@ -1,0 +1,88 @@
+#!/usr/bin/env bats
+# What the daily heartbeat reports, and where it sends it (DESIGN.md §6).
+
+load helpers
+
+setup() {
+  setup_box
+  mkdir -p "$LUNCHBOX_STATE" "$LUNCHBOX_ROOT/data"
+  source "$REPO/lib/heartbeat.sh"
+  # A healthy box: backed up last night, update checked today.
+  echo conf > "$LUNCHBOX_ETC/rclone.conf"
+  echo '{"result":"ok","last_ok":"2027-02-01T01:30:00Z"}' > "$LUNCHBOX_VAR/last-backup.json"
+  echo '{"result":"up-to-date","serial":7,"detail":"","time":"2027-02-01T02:40:00Z"}' > "$LUNCHBOX_VAR/last-update.json"
+  echo 2027-02-01T02:40:00Z > "$LUNCHBOX_VAR/last-update-check"
+}
+
+@test "all well: no problems" {
+  [[ -z $(heartbeat_problems 0) ]]
+}
+
+@test "an unhealthy app is a problem" {
+  [[ $(heartbeat_problems 1) == "apps: not all healthy" ]]
+}
+
+@test "no backup set up is a problem" {
+  rm "$LUNCHBOX_ETC/rclone.conf"
+  [[ $(heartbeat_problems 0) == "backup: not configured" ]]
+}
+
+@test "a backup more than 3 days old is a problem" {
+  LUNCHBOX_NOW=2027-02-04T08:00:00Z
+  echo 2027-02-04T02:40:00Z > "$LUNCHBOX_VAR/last-update-check"
+  [[ -z $(heartbeat_problems 0) ]]
+  LUNCHBOX_NOW=2027-02-05T08:00:00Z
+  echo 2027-02-05T02:40:00Z > "$LUNCHBOX_VAR/last-update-check"
+  [[ $(heartbeat_problems 0) == "backup: last good one 4 days ago" ]]
+}
+
+@test "the first upload gets two weeks before it counts as late" {
+  echo '{"result":"failed","detail":"upload"}' > "$LUNCHBOX_VAR/last-backup.json"
+  echo 2027-01-25T10:00:00Z > "$LUNCHBOX_VAR/backup-setup"
+  [[ -z $(heartbeat_problems 0) ]]
+  echo 2027-01-10T10:00:00Z > "$LUNCHBOX_VAR/backup-setup"
+  [[ $(heartbeat_problems 0) == "backup: the first upload hasn't finished" ]]
+}
+
+@test "a failed restore test is a problem" {
+  echo '{"result":"failed","detail":"Immich dump unreadable"}' > "$LUNCHBOX_VAR/last-verify.json"
+  [[ $(heartbeat_problems 0) == "backup: restore test failed (Immich dump unreadable)" ]]
+}
+
+@test "a failed update keeps failing; a waiting one doesn't" {
+  echo '{"result":"failed-rolled-back","serial":8,"detail":"immich","time":"2027-02-01T02:40:00Z"}' > "$LUNCHBOX_VAR/last-update.json"
+  [[ $(heartbeat_problems 0) == "update: failed-rolled-back, serial 8: immich" ]]
+  echo '{"result":"waiting","serial":8,"detail":"","time":"2027-02-01T02:40:00Z"}' > "$LUNCHBOX_VAR/last-update.json"
+  [[ -z $(heartbeat_problems 0) ]]
+}
+
+@test "a week without a successful update check is a problem" {
+  LUNCHBOX_NOW=2027-02-09T08:00:00Z
+  echo '{"result":"ok","last_ok":"2027-02-09T01:30:00Z"}' > "$LUNCHBOX_VAR/last-backup.json"
+  echo '{"result":"fetch-failed","serial":null,"detail":"","time":"2027-02-09T02:40:00Z"}' > "$LUNCHBOX_VAR/last-update.json"
+  [[ $(heartbeat_problems 0) == "update: no successful check for 8 days" ]]
+}
+
+@test "the body: versions, results, disks; nothing about the family's content" {
+  echo '{"serial":7,"apps":{"immich":{"version":"v4.0.0","serial":7}}}' > "$LUNCHBOX_VAR/installed.json"
+  BOX_ID=lb-0007 CHANNEL=stable LUNCHBOX_VERSION=0.1.0
+  run heartbeat_body ""
+  jq -e '.box == "lb-0007" and .result == "ok" and .serial == 7 and .apps.immich == "v4.0.0"
+         and .backup.last_ok == "2027-02-01T01:30:00Z" and (.disk.data_free_pct | type) == "number"
+         and .problems == []' <<<"$output" >/dev/null
+  run heartbeat_body $'backup: not configured\napps: not all healthy'
+  jq -e '.result == "fail" and (.problems | length) == 2' <<<"$output" >/dev/null
+}
+
+@test "ok pings the URL; a failure pings /fail; no URL sends nothing" {
+  mkdir -p "$BATS_TEST_TMPDIR/stubs"
+  printf '#!/bin/bash\necho "$*" >> %s\n' "$BATS_TEST_TMPDIR/sent" > "$BATS_TEST_TMPDIR/stubs/curl"
+  chmod +x "$BATS_TEST_TMPDIR/stubs/curl"
+  PATH=$BATS_TEST_TMPDIR/stubs:$PATH
+  REPORT_URL=https://hc-ping.example.invalid/abc/ heartbeat_send '{}' ok
+  REPORT_URL=https://hc-ping.example.invalid/abc heartbeat_send '{}' fail
+  REPORT_URL= heartbeat_send '{}' fail
+  [[ $(wc -l < "$BATS_TEST_TMPDIR/sent") == 2 ]]
+  sed -n 1p "$BATS_TEST_TMPDIR/sent" | grep -q ' https://hc-ping.example.invalid/abc$'
+  sed -n 2p "$BATS_TEST_TMPDIR/sent" | grep -q ' https://hc-ping.example.invalid/abc/fail$'
+}

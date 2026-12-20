@@ -13,15 +13,16 @@ mkdir -p "$DIR"
 json() { curl -fsS -m 60 -H 'Content-Type: application/json' "$@"; }
 
 immich_admin_token() {
-  local pw out
+  local pw out email
   # The admin's password is kept by nobody; reset it, as `lunchbox support-login` will.
   # It asks two questions on a terminal: a new password (blank: make one) and whether to log others out.
   out=$( (sleep 3; printf '\r'; sleep 2; printf 'n\r'; sleep 5) |
          timeout 60 script -qec "docker exec -it immich_server immich-admin reset-admin-password" /dev/null 2>&1 |
          tr -d '\r' | sed -E 's/\x1b\[[0-9;]*[A-Za-z]//g')
   pw=$(grep -A1 'password has been updated to' <<<"$out" | tail -1 | tr -d '[:space:]')
-  [[ -n $pw ]] || { echo "couldn't reset the Immich admin password: $out" >&2; return 1; }
-  json "$API/auth/login" -d "$(jq -nc --arg p "$pw" '{email: "support@lunchbox.invalid", password: $p}')" | jq -er .accessToken
+  email=$(sed -n 's/^- Email=//p' <<<"$out" | tr -d '[:space:]')
+  [[ -n $pw && -n $email ]] || { echo "couldn't reset the Immich admin password: $out" >&2; return 1; }
+  json "$API/auth/login" -d "$(jq -nc --arg e "$email" --arg p "$pw" '{email: $e, password: $p}')" | jq -er .accessToken
 }
 
 family_token() {

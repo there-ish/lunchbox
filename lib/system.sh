@@ -7,7 +7,7 @@ _LUNCHBOX_SYSTEM=1
 # shellcheck source=lib/common.sh
 source "$(dirname "${BASH_SOURCE[0]}")/common.sh"
 
-LUNCHBOX_PACKAGES=(docker.io docker-cli docker-compose btrfs-progs e2fsprogs jq curl ca-certificates minisign
+LUNCHBOX_PACKAGES=(docker.io docker-cli docker-compose btrfs-progs e2fsprogs jq curl ca-certificates minisign rclone rsync
                    unattended-upgrades apt-listchanges needrestart fwupd python3 gnupg util-linux)
 
 # Refuses to install on anything but what Lunchbox is tested on.
@@ -132,11 +132,14 @@ system_timezone() {
 }
 
 system_units() {
-  local u before=$LUNCHBOX_CHANGES
-  for u in lunchbox-update.service lunchbox-update.timer lunchbox-recover.service; do
-    ensure_file "/etc/systemd/system/$u" 0644 < "$LUNCHBOX_HOME/system/$u"
+  local u f before=$LUNCHBOX_CHANGES
+  for f in "$LUNCHBOX_HOME"/system/lunchbox-*; do
+    ensure_file "/etc/systemd/system/${f##*/}" 0644 < "$f"
   done
   (( LUNCHBOX_CHANGES == before )) || systemctl daemon-reload
   systemctl is-enabled -q lunchbox-recover.service || { systemctl enable -q lunchbox-recover.service; changed "enabled update recovery at boot"; }
-  systemctl is-enabled -q lunchbox-update.timer || { systemctl enable -q --now lunchbox-update.timer; changed "enabled the daily update timer"; }
+  for f in "$LUNCHBOX_HOME"/system/lunchbox-*.timer; do
+    u=${f##*/}
+    systemctl is-enabled -q "$u" || { systemctl enable -q --now "$u"; changed "enabled $u"; }
+  done
 }

@@ -37,7 +37,8 @@
       "nc_apps": {
         "calendar": "6.7.1",
         "contacts": "8.10.2",
-        "richdocuments": "12.0.4"
+        "richdocuments": "12.0.4",
+        "notes": "6.1.2"
       }
     },
     "collabora": {

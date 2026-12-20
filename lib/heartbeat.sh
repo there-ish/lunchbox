@@ -1,0 +1,94 @@
+# shellcheck shell=bash
+# Lunchbox: the daily heartbeat (DESIGN.md §6). One HTTPS request to the box's REPORT_URL: "…/<id>" when
+# all is well, "…/<id>/fail" when anything needs Matt, with a small JSON body that holds nothing about
+# the family's content. The service at the other end (Healthchecks.io to start with) emails when a ping
+# says fail, or doesn't come.
+
+[[ -n ${_LUNCHBOX_HEARTBEAT:-} ]] && return 0
+_LUNCHBOX_HEARTBEAT=1
+for _f in common config; do
+  # shellcheck source=/dev/null
+  source "$(dirname "${BASH_SOURCE[0]}")/$_f.sh"
+done
+unset _f
+
+: "${LUNCHBOX_DATA:=$LUNCHBOX_ROOT/data}"
+HEARTBEAT_BACKUP_MAX_DAYS=3     # a backup older than this is a failure
+HEARTBEAT_FIRST_UPLOAD_DAYS=14  # how long the first upload may take before that applies
+HEARTBEAT_CHECK_MAX_DAYS=7      # no successful update check for this long is a failure
+
+_days_since() { # <ISO time>: whole days since then (a large number if empty)
+  [[ -n $1 && $1 != null ]] || { echo 99999; return; }
+  echo $(( ($(now_epoch) - $(iso_to_epoch "$1")) / 86400 ))
+}
+
+# heartbeat_problems <apps health: 0 or 1>: one line per thing that needs Matt; none when all is well.
+heartbeat_problems() {
+  local health=$1 b u v age setup pct
+  (( health == 0 )) || echo "apps: not all healthy"
+
+  if [[ ! -s ${BACKUP_CONF:-$LUNCHBOX_ETC/rclone.conf} ]]; then
+    echo "backup: not configured"
+  else
+    b=$(cat "$LUNCHBOX_VAR/last-backup.json" 2>/dev/null || echo '{}')
+    age=$(_days_since "$(jq -r '.last_ok // empty' <<<"$b")")
+    setup=$(_days_since "$(cat "$LUNCHBOX_VAR/backup-setup" 2>/dev/null || true)")
+    if (( age > HEARTBEAT_BACKUP_MAX_DAYS )); then
+      if [[ $(jq -r '.last_ok // empty' <<<"$b") == "" ]] && (( setup <= HEARTBEAT_FIRST_UPLOAD_DAYS )); then :
+      elif [[ $(jq -r '.last_ok // empty' <<<"$b") == "" ]]; then echo "backup: the first upload hasn't finished"
+      else echo "backup: last good one $age days ago"; fi
+    fi
+    v=$(cat "$LUNCHBOX_VAR/last-verify.json" 2>/dev/null || echo '{}')
+    [[ $(jq -r '.result // "ok"' <<<"$v") == ok ]] || echo "backup: restore test failed ($(jq -r .detail <<<"$v"))"
+  fi
+
+  u=$(cat "$LUNCHBOX_VAR/last-update.json" 2>/dev/null || echo '{}')
+  case $(jq -r '.result // "none"' <<<"$u") in
+    ok|up-to-date|waiting|none|fetch-failed) ;;
+    *) echo "update: $(jq -r '"\(.result), serial \(.serial // "?")\(if .detail != "" then ": \(.detail)" else "" end)"' <<<"$u")" ;;
+  esac
+  age=$(_days_since "$(cat "$LUNCHBOX_VAR/last-update-check" 2>/dev/null || true)")
+  (( age <= HEARTBEAT_CHECK_MAX_DAYS )) || echo "update: no successful check for $age days"
+
+  for d in "$LUNCHBOX_STATE" "$LUNCHBOX_DATA"; do
+    pct=$(df --output=pcent "$d" 2>/dev/null | tail -1 | tr -dc 0-9)
+    [[ -z $pct ]] || (( pct <= 90 )) || echo "disk: $d is ${pct}% full"
+  done
+  return 0
+}
+
+# heartbeat_body <problems>: the JSON sent (§6).
+heartbeat_body() {
+  local problems=$1 free_ssd free_data
+  free_ssd=$(( 100 - $(df --output=pcent "$LUNCHBOX_STATE" 2>/dev/null | tail -1 | tr -dc 0-9 || echo 100) ))
+  free_data=$(( 100 - $(df --output=pcent "$LUNCHBOX_DATA" 2>/dev/null | tail -1 | tr -dc 0-9 || echo 100) ))
+  jq -nc \
+    --arg box "${BOX_ID:-}" --arg lb "${LUNCHBOX_VERSION:-}" --arg ch "${CHANNEL:-}" \
+    --argjson inst "$(cat "$LUNCHBOX_VAR/installed.json" 2>/dev/null || echo '{}')" \
+    --argjson upd "$(cat "$LUNCHBOX_VAR/last-update.json" 2>/dev/null || echo '{}')" \
+    --argjson bak "$(cat "$LUNCHBOX_VAR/last-backup.json" 2>/dev/null || echo '{}')" \
+    --argjson ver "$(cat "$LUNCHBOX_VAR/last-verify.json" 2>/dev/null || echo '{}')" \
+    --arg problems "$problems" --argjson ssd "$free_ssd" --argjson data "$free_data" \
+    --argjson sec "$(apt-get -s upgrade 2>/dev/null | grep -c '^Inst .*-security' || true)" \
+    --argjson reboot "$([[ -f /run/reboot-required ]] && echo true || echo false)" \
+    --argjson up "$(( $(cut -d. -f1 /proc/uptime) / 86400 ))" '
+    {box: $box, lunchbox: $lb, serial: ($inst.serial // null), channel: $ch,
+     result: (if $problems == "" then "ok" else "fail" end),
+     problems: ($problems | split("\n") | map(select(. != ""))),
+     apps: (($inst.apps // {}) | map_values(.version)),
+     update: {result: ($upd.result // null), serial: ($upd.serial // null), time: ($upd.time // null)},
+     backup: {last_ok: ($bak.last_ok // null), last_result: ($bak.result // null),
+              restore_test: ($ver.result // null), restore_test_time: ($ver.time // null)},
+     disk: {ssd_free_pct: $ssd, data_free_pct: $data},
+     security_updates_pending: $sec, reboot_required: $reboot, uptime_days: $up}'
+}
+
+# heartbeat_send <body> <ok|fail>: pings REPORT_URL (nothing to send if it's empty: reporting off).
+heartbeat_send() {
+  local body=$1 result=$2 url=${REPORT_URL:-}
+  [[ -n $url ]] || return 0
+  url=${url%/}
+  [[ $result == ok ]] || url+=/fail
+  curl -fsS -m 30 --retry 3 --retry-delay 10 -o /dev/null --data-binary "$body" "$url" ||
+    { warn "heartbeat: couldn't reach the report URL"; return 1; }
+}

@@ -6,6 +6,13 @@
 #                                          apply the channel's manifest if it's newer (--now: don't wait
 #                                          out the stable channel's spread)
 #   lunchbox recover                       roll back an interrupted update (run at boot)
+#   lunchbox backup setup [--s3 <url> --bucket <name> | --folder <dir>] [--replace]
+#                                          set up the off-site backup (B2 by default; asks for the key)
+#   lunchbox backup                        back up now (the nightly timer runs this)
+#   lunchbox backup --verify               restore test: read a sample back and compare it
+#   lunchbox restore [--s3 <url> | --folder <dir>] [--overwrite]
+#                                          put a backup back onto this (freshly installed) box
+#   lunchbox heartbeat [--print]           report to REPORT_URL (the daily timer runs this)
 #   lunchbox status [--fingerprint]        versions and health; --fingerprint prints what every box shares
 #   lunchbox health                        exits 0 if every app is healthy
 #   lunchbox version
@@ -13,7 +20,7 @@ set -euo pipefail
 
 LUNCHBOX_HOME=$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)
 export LUNCHBOX_HOME
-for f in common config manifest system disks compose tailscale journal snapshot update; do
+for f in common config manifest system disks compose tailscale journal snapshot update backup heartbeat; do
   # shellcheck source=/dev/null
   source "$LUNCHBOX_HOME/lib/$f.sh"
 done
@@ -137,6 +144,7 @@ install_record() {
             '.apps[$a] = {version: $v, serial: $s}' <<<"$cur")
   done
   ensure_file "$f" 0644 < <(jq . <<<"$cur")
+  [[ -f $LUNCHBOX_VAR/last-update-check ]] || now_iso | write_atomic "$LUNCHBOX_VAR/last-update-check"
 }
 
 cmd_install() {
@@ -235,6 +243,174 @@ cmd_update() {
   return $rc
 }
 
+# --- backup, restore, heartbeat (DESIGN.md §6, §8) ---------------------------------------------------
+
+# ask <variable> <prompt> [secret]: one line from the person at the keyboard (or from stdin, in tests).
+ask() {
+  local _v
+  [[ -t 0 ]] && printf '%s ' "$2" >&2
+  if [[ ${3:-} == secret ]]; then IFS= read -rs _v || true; [[ -t 0 ]] && echo >&2
+  else IFS= read -r _v || true; fi
+  _v=${_v#"${_v%%[![:space:]]*}"}; _v=${_v%"${_v##*[![:space:]]}"}
+  [[ -n $_v ]] || die "nothing entered for: $2"
+  printf -v "$1" '%s' "$_v"
+}
+
+cmd_backup_setup() {
+  local s3='' bucket='' replace='' id='' key='' mid mkey p1 p2 storage kind out
+  while (( $# )); do
+    case $1 in
+      --s3) s3=$2; shift 2 ;;
+      --folder) kind=folder bucket=$2; shift 2 ;;
+      --bucket) bucket=$2; shift 2 ;;
+      --replace) replace=1; shift ;;
+      *) die "backup setup: unknown option $1" ;;
+    esac
+  done
+  config_load || exit 1
+  if backup_configured && [[ -z $replace ]]; then
+    die "backup is already set up. --replace starts again with a new bucket and new passwords (the old backup stays where it is)"
+  fi
+  if [[ ${kind:-} == folder ]]; then
+    storage=folder
+    mountpoint -q "$bucket" || findmnt -T "$bucket" -no TARGET | grep -qvx / ||
+      die "$bucket isn't on a mounted disk or share"
+  elif [[ -n $s3 ]]; then
+    kind=s3
+    [[ -n $bucket ]] || die "backup setup --s3 needs --bucket"
+    storage="S3 $s3"
+    ask id "Key ID:"
+    ask key "Secret key:" secret
+  else
+    storage=B2 kind=b2
+    echo "Create a master application key in the Backblaze console (App Keys), and paste it here." >&2
+    echo "It's used once, to make a bucket and a key for this box only, and isn't kept." >&2
+    ask mid "keyID:"
+    ask mkey "applicationKey:" secret
+    out=$(backup_b2_bucket "$mid" "$mkey") || exit 1
+    unset mkey
+    read -r bucket id key <<<"$out"
+  fi
+  p1=$(sheet_secret) p2=$(sheet_secret)
+  backup_write_conf "$kind" "$bucket" "$id" "$key" "$p1" "$p2" "$s3" || exit 1
+  backup_check_access || { rm -f "$BACKUP_CONF"; exit 1; }
+  now_iso | write_atomic "$LUNCHBOX_VAR/backup-setup"
+  backup_sheet "$storage" "$bucket" "$id" "$key" "$p1" "$p2"
+  [[ $kind != b2 ]] || echo "Now delete the master key in the Backblaze console: Lunchbox doesn't need it again." >&2
+
+  # The first small upload, and reading it back, while everyone's still there. The photos and files
+  # follow over the next nights.
+  log "backup: first upload of the settings and databases"
+  install_domain 2>/dev/null
+  backup_prepare "${CORE_APPS[@]}" || exit 1
+  lb_rclone copy "$LUNCHBOX_DATA" crypt: --include 'hostconfig/**' --include 'dbdumps/nightly/**' \
+    --include 'state-copy/**' --transfers 8 || die "the first upload failed"
+  cmp -s <(lb_rclone cat crypt:hostconfig/lunchbox/etc/box.env) "$LUNCHBOX_ETC/box.env" ||
+    die "reading the first upload back failed"
+  log "backup: set up; the first upload read back correctly. The rest goes up nightly."
+}
+
+cmd_backup_run() {
+  config_load || exit 1
+  backup_configured || { backup_record not-configured; return 0; }
+  install_domain 2>/dev/null
+  exec 8>"$LUNCHBOX_VAR/backup.lock"
+  flock -n 8 || { log "backup: the last upload is still going; skipping tonight"; return 0; }
+  LUNCHBOX_LOCK_WAIT=3600 with_lock backup_prepare "${CORE_APPS[@]}" || { backup_record failed preparing; return 1; }
+  backup_upload || { backup_record failed upload; return 1; }
+  backup_record ok
+}
+
+cmd_backup() {
+  case ${1:-} in
+    setup) shift; with_lock cmd_backup_setup "$@" ;;
+    --verify) config_load >/dev/null 2>&1 || true; backup_verify ;;
+    status) jq -s 'add' <(cat "$BACKUP_STATUS" 2>/dev/null || echo '{}') \
+              <(jq '{restore_test: .}' "$BACKUP_VERIFY_STATUS" 2>/dev/null || echo '{}') ;;
+    '') cmd_backup_run ;;
+    *) die "backup: unknown option $1" ;;
+  esac
+}
+
+cmd_restore() {
+  local s3='' overwrite='' kind=b2 bucket id='' key='' p1 p2 tmp n app
+  while (( $# )); do
+    case $1 in
+      --s3) s3=$2 kind=s3; shift 2 ;;
+      --folder) kind=folder bucket=$2; shift 2 ;;
+      --overwrite) overwrite=1; shift ;;
+      *) die "restore: unknown option $1" ;;
+    esac
+  done
+  config_load || exit 1
+  [[ -f $LUNCHBOX_VAR/installed.json ]] || die "install the box first (lunchbox install), then restore onto it"
+  install_domain 2>/dev/null
+  n=$(immich_count 2>/dev/null || echo 0)
+  [[ -n $overwrite || ${n:-0} -eq 0 ]] ||
+    die "this box already has $n photos; a restore replaces everything on it. --overwrite to go ahead"
+
+  echo "From the handover sheet:" >&2
+  if [[ $kind != folder ]]; then
+    ask bucket "Bucket:"
+    ask id "Key ID:"
+    ask key "Key:" secret
+  fi
+  ask p1 "Backup password 1:" secret
+  ask p2 "Backup password 2:" secret
+  [[ ! -f $BACKUP_CONF ]] || mv "$BACKUP_CONF" "$BACKUP_CONF.before-restore"
+  backup_write_conf "$kind" "$bucket" "$id" "$key" "$p1" "$p2" "$s3" || exit 1
+  tmp=$(mktemp -d)
+  if ! lb_rclone copy crypt:hostconfig/lunchbox "$tmp/hc" >/dev/null 2>&1 || [[ ! -f $tmp/hc/var/installed.json ]]; then
+    rm -rf "$tmp" "$BACKUP_CONF"
+    die "nothing readable in that bucket: check the key and both passwords"
+  fi
+  if ! restore_versions_match "$tmp/hc/var/installed.json" "$LUNCHBOX_VAR/installed.json" >&2; then
+    rm -rf "$tmp"
+    die "the backup is from different app versions; install this box at the backup's manifest (serial $(jq -r .serial "$tmp/hc/var/installed.json" 2>/dev/null)) first"
+  fi
+  rm -rf "$tmp"
+
+  log "restore: downloading the backup (photos and files take a while)"
+  mkdir -p "$(dirname "$BACKUP_LOG")"
+  lb_rclone copy crypt: "$LUNCHBOX_DATA" --exclude 'dbdumps/pre-update/**' --transfers 8 \
+    --log-file "$BACKUP_LOG" --log-level INFO || die "the download failed; run lunchbox restore again to carry on"
+
+  log "restore: putting the apps back"
+  for app in "${CORE_APPS[@]}"; do compose "$app" down >/dev/null 2>&1 || true; done
+  rsync -a --delete "$LUNCHBOX_DATA/hostconfig/lunchbox/etc/secrets/" "$LUNCHBOX_ETC/secrets/"
+  chmod 0700 "$LUNCHBOX_ETC/secrets"; chmod 0600 "$LUNCHBOX_ETC"/secrets/*
+  for app in "${CORE_APPS[@]}"; do
+    local excl=() p
+    if declare -F "${app}_backup_excludes" >/dev/null; then
+      for p in $("${app}_backup_excludes"); do excl+=(--exclude "/$p"); done
+    fi
+    rsync -a --delete --numeric-ids "${excl[@]}" "$LUNCHBOX_DATA/state-copy/$app/" "$(app_dir "$app")/" ||
+      die "$app: putting its state back failed"
+    restore_owners "$(app_dir "$app")" "$LUNCHBOX_DATA/state-copy/$app.owners"
+    _app_hook restore_db "$app" "$LUNCHBOX_DATA/dbdumps/nightly" || die "$app: restoring its database failed"
+  done
+  disks_data
+  for app in "${CORE_APPS[@]}"; do
+    install_app "$app" || die "$app didn't come back after the restore"
+    _app_hook after_restore "$app" || warn "$app: finishing the restore had problems"
+  done
+  now_iso | write_atomic "$LUNCHBOX_VAR/backup-setup"
+  log "restore: done. Photos: $(immich_count 2>/dev/null || echo ?), Nextcloud items: $(nextcloud_count 2>/dev/null || echo ?). Backups carry on to the same bucket."
+}
+
+cmd_heartbeat() {
+  local health=0 problems result=ok body
+  config_load >/dev/null 2>&1 || true
+  cmd_health >/dev/null 2>&1 || health=1
+  problems=$(heartbeat_problems "$health")
+  [[ -z $problems ]] || result=fail
+  body=$(heartbeat_body "$problems")
+  write_atomic "$LUNCHBOX_VAR/last-heartbeat.json" <<<"$body"
+  [[ ${1:-} != --print ]] || jq . <<<"$body"
+  log "heartbeat: $result${problems:+ ($(paste -sd';' <<<"$problems"))}"
+  heartbeat_send "$body" "$result"
+}
+
 cmd_recover() {
   config_load >/dev/null 2>&1 || true
   install_domain 2>/dev/null
@@ -282,8 +458,11 @@ case ${1:-} in
   install) shift; with_lock cmd_install "$@" ;;
   update)  shift; LUNCHBOX_LOCK_WAIT=3600 with_lock cmd_update "$@" ;;
   recover) LUNCHBOX_LOCK_WAIT=600 with_lock cmd_recover ;;
+  backup)  shift; cmd_backup "$@" ;;
+  restore) shift; LUNCHBOX_LOCK_WAIT=600 with_lock cmd_restore "$@" ;;
+  heartbeat) shift; cmd_heartbeat "$@" ;;
   status)  shift; cmd_status "$@" ;;
   health)  cmd_health ;;
   version) echo "$LUNCHBOX_VERSION" ;;
-  *) sed -n '3,12s/^# \{0,1\}//p' "$0"; exit 2 ;;
+  *) sed -n '3,19s/^# \{0,1\}//p' "$0"; exit 2 ;;
 esac

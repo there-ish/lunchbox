@@ -1,0 +1,11 @@
+[Unit]
+Description=Lunchbox: nightly backup (database dumps, state copies, encrypted upload)
+After=network-online.target docker.service lunchbox-recover.service
+Wants=network-online.target
+Requires=docker.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/lunchbox backup
+Nice=10
+IOSchedulingClass=idle

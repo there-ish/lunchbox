@@ -25,7 +25,7 @@ up one major version at a time.
 |---|---|---|
 | Base | Proxmox host with an Ubuntu 24.04 unprivileged LXC (CT 100), Docker inside it | **Debian 13 on bare metal, Docker Compose**, the same on every box including Matt's (§2) |
 | Disks | Proxmox and the containers on the SSD; photos, files, dumps and backups on the HDD | Two disks, as now: system and app state on the SSD (Btrfs); photos, files and dumps on the HDD |
-| Apps | Immich, Nextcloud with MariaDB, Redis and cron, Collabora, Homepage, extras | Immich, Nextcloud (Calendar and Contacts), Collabora, Homepage; Navidrome, Memos and Jellyfin as optional extras |
+| Apps | Immich, Nextcloud with MariaDB, Redis and cron, Collabora, Homepage, extras | Immich, Nextcloud (Calendar and Contacts), Collabora, Homepage; Nextcloud Notes; Navidrome and Jellyfin as optional extras |
 | Versions | Immich pinned by hand; Nextcloud pinned to its major; the rest `latest` | Every image pinned **by digest** in a signed manifest |
 | Updates | Monthly, by hand, following *Maintenance* | Scheduled, automatic, from a signed manifest, with automatic rollback |
 | Rollback point | `vzdump` snapshot of the whole container | Btrfs snapshot of the app-state volume plus logical DB dumps (§5) |
@@ -162,7 +162,7 @@ the Compose plugin comes from Docker's repo.
 | SSD: `/` | ext4 | Debian, `/opt/lunchbox` (the scripts, one folder per release) |
 | SSD: `/srv/lunchbox/state` | **Btrfs**, subvolume `@state` | `apps/<app>/`, **one subvolume per app**: Postgres for Immich, MariaDB for Nextcloud, Redis, Nextcloud `html/` and config, the rendered compose file and `.env`. Also `broken/` (app states replaced by a rollback; keep the last 2 per app) |
 | SSD: `/srv/lunchbox/pool` | Btrfs top level, same filesystem | `@state` and `@snapshots`: read-only snapshots of each app's subvolume, named `<UTC time>-<kind>-<app>` (pre-update and nightly; keep the last 5 per app). Rolling an app back renames its folder into `broken/` and makes a writable copy of its snapshot in its place, with the app stopped and the others running (changed while building step 4: a whole-`@state` rollback would also have undone the other apps' changes since the snapshot) |
-| Data disk: `/srv/lunchbox/data` | ext4 (or Btrfs) | `photos/` (Immich uploads), `files/` (Nextcloud data), `dbdumps/` (logical DB dumps), `hostconfig/`, plus `music/`, `memos/`, `media/` for extras. The same folder names as the guides, so a guides-style server's B2 backup carries on without re-uploading |
+| Data disk: `/srv/lunchbox/data` | ext4 (or Btrfs) | `photos/` (Immich uploads), `files/` (Nextcloud data), `dbdumps/` (logical DB dumps), `hostconfig/`, plus `music/`, `media/` for extras. The same folder names as the guides, so a guides-style server's B2 backup carries on without re-uploading |
 
 **Decided: every sold box has two disks**, an SSD for the system and app state and a CMR hard drive for
 data, the same split as the home server. The installer refuses to run without a second disk (DIY users
@@ -263,7 +263,7 @@ its data folder: snapshots still work, and write performance is like ext4's.
 | Immich and Nextcloud users | Each family member | `lunchbox handover`, or later the support panel's **Add family member** | Their own |
 
 **Rule (decided): admin accounts are never used as everyday accounts, in every app.** Each app (Immich,
-Nextcloud, Collabora's admin console, Navidrome, Memos, Jellyfin) has one admin account, created at install
+Nextcloud, Collabora's admin console, Navidrome, Jellyfin) has one admin account, created at install
 with a random password nobody keeps, and no family member is ever made an admin. That keeps settings out
 of reach of accidental changes. Family members only ever get ordinary accounts.
 
@@ -284,15 +284,15 @@ password-reset link.
 
 ### Optional extras (decided)
 
-Navidrome (music), Memos (notes) and Jellyfin (films), as in the guides' *Optional Extras* A, B and D.
-They're off unless asked for, and can be turned on or off at any time:
+Navidrome (music) and Jellyfin (films), as in the guides' *Optional Extras* A and D. They're off unless
+asked for, and can be turned on or off at any time:
 
-- **At install:** `EXTRAS="navidrome memos"` in `box.env`.
-- **Later:** `lunchbox enable jellyfin`, `lunchbox disable memos` (run by Matt with support on, or by a DIY
+- **At install:** `EXTRAS="navidrome"` in `box.env`.
+- **Later:** `lunchbox enable jellyfin`, `lunchbox disable navidrome` (run by Matt with support on, or by a DIY
   user). A switch for them in the support panel can come later.
 
-`enable` creates the app's folders on the HDD (`music/`, `memos/`, `media/`), installs the version the
-box's current manifest pins, publishes its port with `tailscale serve` (8444, 8445, 8447, as in the
+`enable` creates the app's folders on the HDD (`music/`, `media/`), installs the version the
+box's current manifest pins, publishes its port with `tailscale serve` (8444, 8447, as in the
 guides), adds its Homepage tile, and adds it to the nightly dumps, backup, health checks and heartbeat
 (Jellyfin's `media/_incoming` stays out of the backup, as in the guides). It's idempotent like
 `install`. `disable` stops it and removes its port and tile, but **keeps its data**; deleting the data
@@ -301,8 +301,12 @@ needs `--delete-data` and a typed confirmation.
 Every manifest pins **every** extra, enabled anywhere or not, so a box can turn one on at any time and
 get the same tested version as everyone else. The updater only updates the apps a box has enabled, using
 the same transaction as the core apps (§5). "Every box identical" becomes "identical for the same set of
-extras": the fingerprint includes the list. Memos gets the same care as Immich in the release notes (the
-guides note its phone apps sometimes lag behind).
+extras": the fingerprint includes the list.
+
+**Notes are Nextcloud Notes, not an extra** (changed 20 Dec 2026, following the guides, which replaced
+Memos with it). No container of its own: the `notes` app is one of Nextcloud's pinned `nc_apps` on every
+box, the notes are plain files in each person's Nextcloud, and they're backed up with everything else.
+Phones use Quillpad (Android) or Nextcloud Notes (iPhone). Memos is no longer offered.
 
 ---
 
@@ -395,7 +399,7 @@ boxes just keep their current versions.
   updater won't jump: it reports "needs stepping-stone release", and the fix is to publish the
   intermediate version. That covers Nextcloud's one-major-at-a-time rule and Immich's "you must pass
   through vX" releases.
-- **`nc_apps`**: Nextcloud's own apps (Calendar, Contacts, Nextcloud Office) are pinned too, each by version, download URL and sha256 (filled in by `tools/make-manifest.sh` from the app store). App-store auto-updates are
+- **`nc_apps`**: Nextcloud's own apps (Calendar, Contacts, Notes, Nextcloud Office) are pinned too, each by version, download URL and sha256 (filled in by `tools/make-manifest.sh` from the app store). App-store auto-updates are
   turned off, and the updater installs these exact versions inside the same transaction.
 
 ### Signing: minisign (recommended), not cosign
@@ -569,6 +573,10 @@ the family's content**:
 
 - **A failing backup is a failure.** If the last successful B2 sync is more than 3 days old, the
   heartbeat pings `/fail`. A box that's on but not backing up is the most dangerous kind.
+- **What else fails the heartbeat:** an app that isn't healthy; backup not set up, or a failed restore
+  test; the last update failed (until a newer serial succeeds); no successful update check for 7 days;
+  a disk more than 90% full. The body lists them under `problems`. The heartbeat runs daily at 07:00
+  plus up to an hour (`lunchbox-heartbeat.timer`), after the night's backup and update.
 - **Why Healthchecks rather than a home-made endpoint:** it's free to start with, alerting by email or
   ntfy is already built, "the ping didn't come" is handled for us (which a push endpoint would have to
   build), and it's open source, so it can be self-hosted later with the same URLs. A Cloudflare Worker
@@ -695,31 +703,50 @@ uploads), and that the apps are then on the internet, so 2FA in the apps becomes
 
 ## 8. Backup (unchanged in spirit from the guides)
 
-- **Nightly:** dump the databases to `data/dbdumps/` → take a Btrfs snapshot of `@state`, then copy it to
-  `data/state-copy/` (so app config goes off-site too) → `rclone sync` the data disk to `b2crypt:`, with
-  the guides' excludes, `--bwlimit "07:00,2M 23:00,off"`, and 30 days of versions in a B2 lifecycle rule.
+- **Nightly** (`lunchbox-backup.timer`, 01:00 plus up to 30 min, before the 02:00 update window):
+  1. Under Lunchbox's lock: dump each database while its app runs (`dbdumps/nightly/`: Nextcloud's with
+     `mariadb-dump --single-transaction`, as the guides do; Immich's with `pg_dumpall`, as Immich's own
+     backups do), take a read-only snapshot of each app, and copy it to `data/state-copy/<app>/` without
+     the database files (the dumps cover them) or caches, plus `<app>.owners`, a list of owners and modes,
+     which a bucket can't keep. `/etc/lunchbox` (secrets included: they're what the dumps' passwords
+     match) and Lunchbox's records go to `data/hostconfig/lunchbox/`.
+  2. Without the lock, so an update isn't held up: `rclone sync` the data disk to `crypt:`, with the
+     guides' excludes plus `dbdumps/pre-update/`, and `--bwlimit "07:00,2M 23:00,off"`. B2 keeps replaced
+     and deleted files for 30 days by the bucket's lifecycle rule. If last night's upload is still going
+     (the first one takes days), tonight's is skipped.
+- **Storage:** the customer's own B2 bucket (below). DIY boxes can instead use any S3-compatible service
+  (`backup setup --s3 <url> --bucket <name>`) or a folder on a mounted USB disk or network share
+  (`--folder <dir>`); the encryption is the same. The VM tests use a folder shared in from the laptop.
 - **The B2 account is the customer's own**, set up at handover by `lunchbox backup setup` (decided). It
-  can be run again later, so a customer who isn't ready at handover can do it afterwards:
+  can be run again later, so a customer who isn't ready at handover can do it afterwards (`--replace`
+  starts again with a new bucket and passwords, leaving the old backup where it is):
   1. Beforehand, the customer makes a Backblaze account and adds a card (the handover email walks them
      through it; the price of the box doesn't include B2).
   2. In the session they create one **master application key** in the B2 console and paste it into the
      prompt (not echoed, never written to disk).
-  3. The script uses it once to create a private bucket (`lunchbox-<random>`), the 30-day lifecycle rule,
-     raise the storage cap, and make a **bucket-only key**, which goes into `rclone.conf`. Then it forgets
-     the master key and tells the customer to delete it in the console.
-  4. It generates the two rclone crypt passwords, shows them once, puts them on the handover sheet, and
-     runs the first small sync and a restore test while everyone's still there. The first full upload
-     then carries on over the following nights.
+  3. The script uses it once to create a private bucket (`lunchbox-<random>`) with the 30-day lifecycle
+     rule, and a **key for that bucket only** (list, read, write and delete files), which goes into
+     `rclone.conf`. Then it forgets the master key and tells the customer to delete it in the console.
+     The storage cap can only be raised in the B2 console, so the handover checklist does that.
+  4. It generates the two rclone crypt passwords (6 groups of 5 letters and digits, none that are easily
+     misread), shows them once with the bucket and its key for the handover sheet, and runs the first
+     small upload (settings, dumps and state copies) and reads it back while everyone's still there.
+     The photos and files then go up over the following nights.
 - **Who keeps the crypt passwords:** the customer only (printed sheet, plus their password manager if
   they have one). Matt keeps no copy, so "can't see their files" holds for backups too. The flip side is
   stated on the sheet in bold: lose the sheet and the box together, and the backup can't be read.
 - **Until backup is set up** the heartbeat reports `backup: not configured` as a failure, so a box can't
-  quietly go weeks without an off-site copy.
-- **Restore test:** `lunchbox backup --verify` monthly, a small `rclone check --download` sample plus
-  reading back the latest dump. The result goes in the heartbeat.
-- **Rebuild:** `lunchbox restore` on a freshly installed box: rclone conf from the handover sheet → pull
-  `dbdumps/` and `state-copy/` → restore the databases → pull the photos and files → `occ files:scan`. This
-  matches *Rebuild and Recovery* §5, with the steps scripted.
+  quietly go weeks without an off-site copy. The first upload gets 14 days before it counts as late.
+- **Restore test:** `lunchbox backup --verify` monthly (`lunchbox-verify.timer`): downloads a random
+  sample of 20 photos and files from the last finished upload and compares them byte for byte, and
+  checks both dumps read back whole. The result goes in the heartbeat.
+- **Rebuild:** `lunchbox restore` on a freshly installed box: the bucket, its key and the two passwords
+  from the handover sheet → download everything → put back the secrets and each app's state → load each
+  database from its dump into a new, empty one → start the apps → `occ files:scan`. This matches
+  *Rebuild and Recovery* §5, with the steps scripted. The new box must run the same app versions as the
+  backup (a dump only loads into the version that made it); restore checks and says which serial to
+  install first. A box that already has photos is only overwritten with `--overwrite`. Afterwards the
+  nightly backups carry on into the same bucket.
 
 ---
 
@@ -746,7 +773,7 @@ lunchbox/
 │   ├── nextcloud/           the same, plus occ helpers and pinned app installs
 │   ├── collabora/           compose template, health check (joined to Nextcloud on the `office` network)
 │   ├── homepage/            compose template and config (widgets use read-only keys, as in the guides)
-│   ├── navidrome/  memos/  jellyfin/   optional extras: same shape, plus enable.sh and disable.sh
+│   ├── navidrome/  jellyfin/   optional extras: same shape, plus enable.sh and disable.sh
 ├── apps-own/               `lunchbox apps` (own apps: starter compose, slices, backup hooks)
 ├── vm/                      `lunchbox vm` (isolated VMs: the systemd unit for QEMU, cloud-init seed)
 ├── panel/                   the support panel (Python standard library only): status, support on/off, release
@@ -797,7 +824,7 @@ QEMU processes and fails if there are any.
 | VM: update | Before each release | Install at manifest N-1 (real older Immich and Nextcloud) and **seed data** (2 users, about 50 test photos and videos, Nextcloud files, a calendar), then apply N → healthy, versions match, asset and file counts the same, the test photos still open |
 | VM: failure | Before each release | (a) an image digest that doesn't exist → fails in `prepare`, nothing touched. (b) a health check made to fail (a template that breaks the app) → rolled back, data intact, report says so. (c) **power off the VM mid-migration** → on boot, rolled back automatically. (d) a tampered or replayed manifest served → ignored. (e) the disk nearly full → refused in `check` |
 | VM: majors | When a manifest crosses one | Nextcloud N → N+1; an Immich release with a template change or migration hook, run against the seeded data |
-| VM: backup | Before each release | Backup to a **local S3 (MinIO) in a container** standing in for B2 (same rclone crypt setup), then `lunchbox restore` onto a second fresh VM → counts and checksums match |
+| VM: backup | Before each release | Backup to a **folder on the laptop shared into the VM** (QEMU virtfs) standing in for B2 (the same rclone crypt setup; only the storage line of `rclone.conf` differs), with a stand-in for Healthchecks on the laptop catching the heartbeats. Then the VM is destroyed and `lunchbox restore` runs on a second fresh VM → every photo and file matches byte for byte, logins work, counts match (changed while building step 5: no MinIO container needed) |
 | VM: isolation | Before each release | (a) A memory hog and a CPU burner as own apps → they're capped or killed, the family apps stay healthy and keep their memory. (b) An isolated VM tries to reach the LAN, the host, the host's Tailscale address and the family apps' ports → all blocked; the internet works. (c) An unlabelled own container survives a Lunchbox update and image prune untouched. (d) `lunchbox import` from a guides-style container with seeded data |
 | VM: extras | Before each release | Enable each extra on an installed box, update with all of them enabled, disable one and check its data is still there, enable it again |
 | VM: reboot and OS updates | Before each release | Run unattended-upgrades by hand, reboot, everything comes back, the heartbeat shows the reboot |
@@ -838,8 +865,16 @@ server on the host. A test VM is given that public key, never the real one.
    20 Dec 2026 (the reinstall check's log naming was fixed after the run; both reinstalls had reported
    nothing to do). Not yet VM-tested: Lunchbox updating itself, and a fresh install straight onto
    Immich v4).
-5. Backup (`backup setup`) and restore; heartbeat and reporting.
-6. Optional extras (`enable` / `disable`): Navidrome, Memos, Jellyfin.
+5. Backup (`backup setup`) and restore; heartbeat and reporting (built 20 Dec 2026: `lib/backup.sh`,
+   `lib/heartbeat.sh`, `lunchbox backup [setup|--verify|status]`, `restore`, `heartbeat`, their timers in
+   `system/`, the apps' backup dump and restore hooks. `tests/vm/run.sh backup`: a box reports
+   `backup: not configured`, is set up (sheet passwords, first upload read back), backs up nightly with
+   nothing readable in the bucket, passes the restore test and reports ok; it's destroyed, a fresh box
+   refuses wrong passwords and restores: every photo and file byte for byte, logins, counts, then backs
+   up into the same bucket; a damaged backup fails the restore test and the heartbeat. 25 checks passed
+   on 20 Dec 2026. Not yet tested against real B2: `backup setup`'s bucket and key creation is unit
+   tested against a stand-in, so the first real run is at the pilot's handover or on Matt's own account).
+6. Optional extras (`enable` / `disable`): Navidrome, Jellyfin. Nextcloud Notes added to every box's `nc_apps`.
 7. Own apps (`lunchbox apps`), isolated VMs (`lunchbox vm`) and `lunchbox import` from a guides-style server (including the extras' data).
 8. Installer ISO, handover, support panel and `release`, `tools/` (make, sign, promote, new-box).
 9. **Rollout:** move Matt's server onto Lunchbox (the canary; §12); build the brother's OptiPlex and burn
@@ -877,18 +912,30 @@ are on the HDD; only the SSD changes.
 
 1. **Before:** update CT 100's Immich and Nextcloud to the versions in the first manifest; check last
    night's B2 sync finished; take fresh database dumps and a `vzdump` of CT 100 onto the HDD.
-2. **Fit a new SSD and keep the current one in a drawer, untouched** (recommended: a 256–512 GB NVMe is
-   cheap). That's the fallback: swap it back and the server is exactly as it was, Proxmox and all.
+2. **The fallback, so you can go back to the server exactly as it was, Proxmox and all.** Either:
+   - **a new SSD, with the current one kept in a drawer, untouched** (the quickest way back: swap it in).
+     Lunchbox needs little: 128 GB is plenty (Debian, the images, the databases and their snapshots), so
+     it needn't be a 512 GB one; or
+   - **no new SSD (decided 20 Dec 2026: Matt has no spare, and will use a portable HDD):** before
+     installing, with the server off and booted from a Clonezilla USB, save a compressed image of the
+     whole SSD onto a portable HDD (not the data HDD the import changes; it only copies used space, so
+     30–60 GB, about half an hour), and verify it. Proxmox's own snapshots don't count: they live on the
+     SSD the install wipes.
+     Going back is then: boot a live USB, write the image back to the SSD, run `lunchbox import --undo`
+     (below) on the HDD from the old Proxmox. Slower (an hour or two), but just as complete.
 3. **Install from the Lunchbox USB stick** like any box. The installer finds the HDD already has data and
    **never formats a disk that holds a filesystem** unless told to with a typed confirmation, so it mounts
    it as the data disk as it is.
-4. **`lunchbox import --from-guides`:** moves the guides' folders into Lunchbox's layout on the same disk
+4. **`lunchbox import --from-guides`** (reversible: it writes down every rename and ownership change on
+   the HDD, and `lunchbox import --undo` puts the folders back as the guides had them): moves the guides' folders into Lunchbox's layout on the same disk
    (a rename, so it's instant), changes file ownership from the LXC's shifted IDs (100000, 100033) to the
    normal ones, restores the Immich and Nextcloud databases from the dumps, and takes Nextcloud's
-   `config.php` secrets (`instanceid`, `passwordsalt`, `secret`) out of CT 100's backup. Navidrome and
-   Memos come across the same way.
-5. **Same B2 backup, no re-upload:** `lunchbox backup setup --existing` takes the current `rclone.conf`.
-   Lunchbox's data folders keep the guides' names (`photos`, `files`, `music`, `memos`, `dbdumps`), so the
+   `config.php` secrets (`instanceid`, `passwordsalt`, `secret`) out of CT 100's backup. Navidrome comes
+   across the same way. Notes are already Nextcloud files, so they need nothing of their own.
+5. **Same B2 backup, no re-upload:** `lunchbox backup setup --existing` takes the current `rclone.conf`,
+   keeping its bucket path as it is (the guides use `b2:<bucket>/<path>`, where a new Lunchbox box uses
+   `<bucket>/lunchbox`).
+   Lunchbox's data folders keep the guides' names (`photos`, `files`, `music`, `dbdumps`), so the
    nightly sync carries on where it left off instead of uploading everything again.
 6. **Tailscale:** handover moves the box into your family tailnet (as for a customer) and you share it to
    the support tailnet. Remove the old `svr` and `family-cloud` machines, and the box takes the name
@@ -897,7 +944,7 @@ are on the HDD; only the SSD changes.
    can go after a month.
 
 About a day of hands-on work; plan a weekend so there's time to check everything. If anything goes wrong,
-swap the old SSD back. Anything uploaded since the move is on the HDD, and the phones re-upload what the
+swap the old SSD back (or write its image back). Anything uploaded since the move is on the HDD, and the phones re-upload what the
 old databases don't know about.
 
 **clown-car** gets re-planned around this when its next stage starts: an own app with its own cores and
@@ -909,7 +956,7 @@ memory cap (§2, level 2), instead of CT 102. **The public demo** goes in an iso
 |---|---|---|
 | A2 | Storage | **4 TB standard, 2 TB for a smaller household** (§2) |
 | B1, B3 | Canary and pilot | **Canary: Matt's family server**, as in the original requirement. **Pilot: the brother's box**, the first OptiPlex bought, on the `debian` target. It burns in at Matt's on the canary channel before handover (§10). No separate canary OptiPlex |
-| B2 | Extras | **Navidrome, Memos and Jellyfin are optional extras** in Lunchbox, chosen at install or turned on and off later (§3) |
+| B2 | Extras | **Navidrome and Jellyfin are optional extras** in Lunchbox, chosen at install or turned on and off later (§3). Memos was dropped on 20 Dec 2026 for Nextcloud Notes, part of every box |
 | C | Support off / release | **Two separate functions**: off pauses Matt's access (still updated); release leaves support (§7) |
 
 ### Decided at the fourth review (19 Dec 2026)

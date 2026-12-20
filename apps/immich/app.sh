@@ -134,3 +134,33 @@ immich_count() {
   curl -fsS -m 30 -H "x-api-key: $(cat "$LUNCHBOX_ETC/secrets/immich-api-key")" "$IMMICH_API/server/statistics" |
     jq -er '.photos + .videos'
 }
+
+# --- backup and restore (DESIGN.md §8) --------------------------------------------------------------
+
+# Nightly, while Immich runs (as Immich's own backups do).
+immich_backup_dump() { # <dir>
+  docker exec immich_postgres pg_dumpall -U postgres --clean --if-exists | gzip > "$1/immich.sql.gz.tmp" &&
+    [[ $(gzip -dc "$1/immich.sql.gz.tmp" | head -c 100 | wc -c) -gt 0 ]] &&
+    mv "$1/immich.sql.gz.tmp" "$1/immich.sql.gz"
+}
+immich_backup_excludes() { echo postgres cache; }
+
+_immich_db_ready() { docker exec immich_postgres pg_isready -U postgres -d postgres; }
+
+# immich_restore_db <dumps dir>: a new, empty database loaded from the dump, as Immich's restore
+# instructions do, before the server first starts.
+immich_restore_db() {
+  local dir
+  dir=$(app_dir immich)
+  [[ -s $1/immich.sql.gz ]] || { warn "immich: no database dump in the backup"; return 1; }
+  rm -rf "$dir/postgres"
+  disks_nocow "$dir/postgres"
+  compose immich up -d database >/dev/null 2>&1 || return 1
+  # pg_isready answers during the image's first-start set-up too; wait for that to finish.
+  if ! wait_for 300 _immich_db_ready || ! sleep 10 || ! wait_for 120 _immich_db_ready; then
+    warn "immich: the new database didn't start"; return 1
+  fi
+  gzip -dc "$1/immich.sql.gz" |
+    sed "s/SELECT pg_catalog.set_config('search_path', '', false);/SELECT pg_catalog.set_config('search_path', 'public, pg_catalog', true);/g" |
+    docker exec -i immich_postgres psql -q -U postgres -d postgres >/dev/null
+}
