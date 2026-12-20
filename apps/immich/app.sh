@@ -177,12 +177,12 @@ immich_restore_db() {
     { warn "immich: the dump loaded, but the immich database is still empty"; return 1; }
 }
 
-# immich_admin_login: resets the admin's password to one nobody keeps (DESIGN.md §3; as `lunchbox
-# support-login` will) and signs in with it. Prints a session token. immich-admin asks two questions on
-# a terminal: the new password (blank: make one) and whether to sign others out (no).
-# The answers go in on timers, so on a box still busy starting up (just after an import) the CLI can be
-# too slow for them: it's tried again with longer gaps.
-immich_admin_login() {
+# immich_admin_reset: resets the admin's password to a new one nobody keeps (DESIGN.md §3), setting
+# IMMICH_ADMIN_EMAIL and IMMICH_ADMIN_PW. immich-admin asks two questions on a terminal: the new password
+# (blank: make one) and whether to sign others out (no). The answers go in on timers, so on a box still
+# busy starting up (just after an import) the CLI can be too slow for them: it's tried again with longer
+# gaps.
+immich_admin_reset() {
   local out pw='' email='' i
   for i in 1 2 3 4; do
     out=$( (sleep $((3 * i)); printf '\r'; sleep $((2 * i)); printf 'n\r'; sleep $((10 * i))) |
@@ -199,12 +199,67 @@ immich_admin_login() {
     else warn "immich: couldn't reset the admin password; immich-admin said: $(grep -v '^[[:space:]]*at ' <<<"$out" | grep -v '^[[:space:]]*$' | tail -8 | tr '\n' ' ')"; fi
     return 1
   fi
+  IMMICH_ADMIN_EMAIL=$email IMMICH_ADMIN_PW=$pw
+}
+
+# immich_admin_login: resets the admin's password and signs in with it. Prints a session token.
+immich_admin_login() {
+  immich_admin_reset || return 1
   # On an imported server the admin is a person, not support's account: they get the new password, once
   # (on the terminal, never in a log). Signed-in phones stay signed in.
   if [[ -n ${IMMICH_SHOW_RESET:-} ]]; then
-    printf '\nImmich: the admin account %s now has the password\n  %s\nShown once only: sign in with it and change it (Account Settings → Password).\n\n' "$email" "$pw" >&2
+    printf '\nImmich: the admin account %s now has the password\n  %s\nShown once only: sign in with it and change it (Account Settings → Password).\n\n' "$IMMICH_ADMIN_EMAIL" "$IMMICH_ADMIN_PW" >&2
   fi
-  _immich_json POST /auth/login "" "$(jq -nc --arg e "$email" --arg p "$pw" '{email: $e, password: $p}')" | jq -er .accessToken
+  _immich_json POST /auth/login "" "$(jq -nc --arg e "$IMMICH_ADMIN_EMAIL" --arg p "$IMMICH_ADMIN_PW" '{email: $e, password: $p}')" | jq -er .accessToken
+}
+
+# immich_admin_password: a one-off admin password (lunchbox admin-login). Prints "<login> <password>".
+immich_admin_password() {
+  immich_admin_reset || return 1
+  printf '%s %s\n' "$IMMICH_ADMIN_EMAIL" "$IMMICH_ADMIN_PW"
+}
+
+# --- family members (DESIGN.md §3): ordinary accounts, signed in with their email ---------------------
+
+_immich_user_id() { # <token> <email>: the account's id, removed ones included
+  _immich_json GET "/admin/users?withDeleted=true" "$1" | jq -r --arg e "$2" '[.[] | select(.email == $e)][0].id // empty'
+}
+
+# immich_user_add <username> <name> <email> <password> <must change: 0|1>: a new account whose storage
+# label is the username (set before any upload, the guides' lesson), or a removed one brought back.
+immich_user_add() {
+  local token id rc=0 change=false
+  [[ $5 == 1 ]] && change=true
+  token=$(immich_admin_login) || return 1
+  id=$(_immich_user_id "$token" "$3")
+  if [[ -z $id ]]; then
+    _immich_json POST /admin/users "$token" "$(jq -nc --arg u "$1" --arg n "$2" --arg e "$3" --arg p "$4" \
+      --argjson c "$change" '{email: $e, name: $n, password: $p, storageLabel: $u, shouldChangePassword: $c}')" >/dev/null || rc=1
+  else
+    _immich_json POST "/admin/users/$id/restore" "$token" >/dev/null 2>&1 || true
+    _immich_json PUT "/admin/users/$id" "$token" "$(jq -nc --arg n "$2" --arg p "$4" --argjson c "$change" \
+      '{name: $n, password: $p, shouldChangePassword: $c}')" >/dev/null || rc=1
+  fi
+  _immich_json POST /auth/logout "$token" >/dev/null || true
+  return $rc
+}
+
+# immich_user_remove <username> <email>: the account can't sign in any more. Immich has no "disabled", so
+# it's removed the gentle way, which Immich can undo (family add brings it back); its photos stay on the
+# disk. Immich would delete them for good after its "delete delay", so that's set to ten years first.
+immich_user_remove() {
+  local token id cfg rc=0
+  token=$(immich_admin_login) || return 1
+  id=$(_immich_user_id "$token" "$2")
+  if [[ -n $id ]]; then
+    cfg=$(_immich_json GET /system-config "$token")
+    if [[ $(jq -r '.user.deleteDelay // empty' <<<"$cfg") != 3650 ]]; then
+      _immich_json PUT /system-config "$token" "$(jq '.user.deleteDelay = 3650' <<<"$cfg")" >/dev/null || rc=1
+    fi
+    (( rc )) || _immich_json DELETE "/admin/users/$id" "$token" '{"force": false}' >/dev/null || rc=1
+  fi
+  _immich_json POST /auth/logout "$token" >/dev/null || true
+  return $rc
 }
 
 # immich_new_api_key: Lunchbox's read-only key (Homepage's tile, the item counts), for a database that

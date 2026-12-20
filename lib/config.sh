@@ -51,3 +51,17 @@ secret_set() {
   write_atomic "$LUNCHBOX_ETC/secrets/$1" 0600
 }
 secret_has() { [[ -s $LUNCHBOX_ETC/secrets/$1 ]]; }
+
+# config_set <KEY> <value>: sets one box.env setting, keeping the rest of the file (and its comments)
+# as it is. Only the known keys; the value is written as it is, on one line.
+config_set() {
+  local key=$1 val=$2 f=$LUNCHBOX_ETC/box.env
+  [[ " ${BOX_ENV_KEYS[*]} " == *" $key "* ]] || { warn "unknown setting $key"; return 1; }
+  [[ $val != *$'\n'* ]] || return 1
+  ensure_dir "$LUNCHBOX_ETC" 0755
+  {
+    [[ -f $f ]] && grep -v -E "^[[:space:]]*$key=" "$f"
+    printf '%s=%s\n' "$key" "$val"
+  } | write_atomic "$f" 0600 || return 1
+  printf -v "$key" '%s' "$val"
+}

@@ -40,8 +40,9 @@ _jf() { # <method> <path> [token] [json body]
 }
 
 # First start: Jellyfin's set-up wizard, done through its API: language and country, the admin account
-# (a password nobody keeps, DESIGN.md §3), the three libraries of the guides, and Quick Sync when there's
-# an iGPU (guides D3).
+# (its password kept only as a root-only secret on the box, as Collabora's is: Jellyfin has no supported
+# way to reset it, and Lunchbox needs it to add family members, DESIGN.md §3), the three libraries of the
+# guides, and Quick Sync when there's an iGPU (guides D3).
 jellyfin_first_start() {
   local dir pw token lib name type folder enc
   dir=$(app_dir jellyfin)
@@ -49,7 +50,7 @@ jellyfin_first_start() {
   compose_up jellyfin || return 1
   wait_for 300 jellyfin_ready || { warn "jellyfin didn't answer"; return 1; }
   if [[ $(_jf GET /System/Info/Public | jq -r .StartupWizardCompleted) != true ]]; then
-    pw=$(random_secret 40)
+    pw=$(secret jellyfin-admin)
     if ! _jf POST /Startup/Configuration "" "$(jq -nc --arg c "${PHONE_REGION:-US}" \
            '{UICulture: "en-US", MetadataCountryCode: $c, PreferredMetadataLanguage: "en"}')" >/dev/null ||
        ! _jf GET /Startup/User >/dev/null ||
@@ -99,3 +100,44 @@ jellyfin_lan_url() {
 
 # What disable --delete-data removes from the data disk.
 jellyfin_data_dirs() { echo media; }
+
+# --- family members and the admin (DESIGN.md §3) -------------------------------------------------------
+
+_jf_token() {
+  _jf POST /Users/AuthenticateByName "" "$(jq -nc --arg p "$(secret jellyfin-admin)" '{Username: "support", Pw: $p}')" |
+    jq -er .AccessToken
+}
+_jf_user_id() { _jf GET /Users "$1" | jq -r --arg u "$2" '[.[] | select(.Name == $u)][0].Id // empty'; }
+
+# jellyfin_user_add <username> <name> <email> <password> <must change>: a new account, or a disabled one
+# turned back on with the new password.
+jellyfin_user_add() {
+  local token id policy rc=0
+  token=$(_jf_token) || { warn "jellyfin: couldn't sign in as the admin"; return 1; }
+  id=$(_jf_user_id "$token" "$1")
+  if [[ -z $id ]]; then
+    _jf POST /Users/New "$token" "$(jq -nc --arg u "$1" --arg p "$4" '{Name: $u, Password: $p}')" >/dev/null || rc=1
+  else
+    policy=$(_jf GET "/Users/$id" "$token" | jq -c '.Policy | .IsDisabled = false') &&
+      _jf POST "/Users/$id/Policy" "$token" "$policy" >/dev/null &&
+      _jf POST "/Users/$id/Password" "$token" "$(jq -nc --arg p "$4" '{NewPw: $p}')" >/dev/null || rc=1
+  fi
+  _jf POST /Sessions/Logout "$token" >/dev/null || true
+  return $rc
+}
+
+# jellyfin_user_remove <username>: disabled, so they can't sign in.
+jellyfin_user_remove() {
+  local token id policy rc=0
+  token=$(_jf_token) || { warn "jellyfin: couldn't sign in as the admin"; return 1; }
+  id=$(_jf_user_id "$token" "$1")
+  if [[ -n $id ]]; then
+    policy=$(_jf GET "/Users/$id" "$token" | jq -c '.Policy | .IsDisabled = true') &&
+      _jf POST "/Users/$id/Policy" "$token" "$policy" >/dev/null || rc=1
+  fi
+  _jf POST /Sessions/Logout "$token" >/dev/null || true
+  return $rc
+}
+
+# jellyfin_admin_password: prints the admin's login and password (lunchbox admin-login).
+jellyfin_admin_password() { printf 'support %s\n' "$(secret jellyfin-admin)"; }

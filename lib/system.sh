@@ -167,6 +167,8 @@ system_units() {
   systemctl is-enabled -q lunchbox-recover.service || { systemctl enable -q lunchbox-recover.service; changed "enabled update recovery at boot"; }
   for f in "$LUNCHBOX_HOME"/system/lunchbox-*.timer; do
     u=${f##*/}
+    # Signed updates stopped when support was left (lunchbox release, DESIGN.md §7).
+    [[ $u == lunchbox-update.timer && -f $LUNCHBOX_VAR/updates-off ]] && continue
     systemctl is-enabled -q "$u" || { systemctl enable -q --now "$u"; changed "enabled $u"; }
   done
 }

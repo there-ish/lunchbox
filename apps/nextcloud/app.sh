@@ -220,3 +220,41 @@ nextcloud_after_restore() {
   occ maintenance:data-fingerprint >/dev/null 2>&1 || true
   occ files:scan --all >/dev/null 2>&1 || warn "nextcloud: the file scan after the restore failed"
 }
+
+# --- family members and the admin (DESIGN.md §3) -------------------------------------------------------
+
+# _occ_pw <password> <occ args…>: occ with OC_PASS set, so the password is never on a command line.
+_occ_pw() {
+  local pw=$1
+  shift
+  OC_PASS=$pw docker exec -e OC_PASS -u www-data nextcloud php occ --no-interaction "$@"
+}
+
+# nextcloud_admin_password: a one-off password for the admin account (lunchbox admin-login).
+nextcloud_admin_password() {
+  local pw
+  pw=$(random_secret 24)
+  _occ_pw "$pw" user:resetpassword --password-from-env "$NC_ADMIN" >/dev/null ||
+    { warn "nextcloud: couldn't reset the admin password"; return 1; }
+  printf '%s %s\n' "$NC_ADMIN" "$pw"
+}
+
+# nextcloud_user_add <username> <name> <email> <password> <must change: 0|1>: a new account, or a
+# disabled one turned back on with the new password. (Nextcloud can't force a change at first sign-in;
+# the handover sheet asks them to.)
+nextcloud_user_add() {
+  local u=$1 name=$2 email=$3 pw=$4
+  if occ user:info "$u" >/dev/null 2>&1; then
+    occ user:enable "$u" >/dev/null || return 1
+    _occ_pw "$pw" user:resetpassword --password-from-env "$u" >/dev/null || return 1
+  else
+    _occ_pw "$pw" user:add --password-from-env --display-name "$name" "$u" >/dev/null || return 1
+  fi
+  occ user:setting "$u" settings email "$email" >/dev/null
+}
+
+# nextcloud_user_remove <username>: disabled, so they can't sign in; their files stay.
+nextcloud_user_remove() {
+  occ user:info "$1" >/dev/null 2>&1 || return 0
+  occ user:disable "$1" >/dev/null
+}

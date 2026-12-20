@@ -6,7 +6,7 @@
 
 [[ -n ${_LUNCHBOX_HEARTBEAT:-} ]] && return 0
 _LUNCHBOX_HEARTBEAT=1
-for _f in common config; do
+for _f in common config support; do
   # shellcheck source=/dev/null
   source "$(dirname "${BASH_SOURCE[0]}")/$_f.sh"
 done
@@ -82,7 +82,7 @@ heartbeat_body() {
     --arg problems "$problems" --argjson ssd "$free_ssd" --argjson data "$free_data" \
     --argjson sec "$(apt-get -s upgrade 2>/dev/null | grep -c '^Inst .*-security' || true)" \
     --argjson reboot "$([[ -f /run/reboot-required ]] && echo true || echo false)" \
-    --argjson up "$(( $(cut -d. -f1 /proc/uptime) / 86400 ))" '
+    --argjson up "$(( $(cut -d. -f1 /proc/uptime) / 86400 ))" --arg support "$(support_state)" '
     {box: $box, lunchbox: $lb, serial: ($inst.serial // null), channel: $ch,
      result: (if $problems == "" then "ok" else "fail" end),
      problems: ($problems | split("\n") | map(select(. != ""))),
@@ -91,7 +91,7 @@ heartbeat_body() {
      backup: {last_ok: ($bak.last_ok // null), last_result: ($bak.result // null),
               restore_test: ($ver.result // null), restore_test_time: ($ver.time // null)},
      disk: {ssd_free_pct: $ssd, data_free_pct: $data},
-     security_updates_pending: $sec, reboot_required: $reboot, uptime_days: $up}'
+     support: $support, security_updates_pending: $sec, reboot_required: $reboot, uptime_days: $up}'
 }
 
 # heartbeat_send <body> <ok|fail>: pings REPORT_URL (nothing to send if it's empty: reporting off).

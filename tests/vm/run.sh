@@ -9,6 +9,7 @@
 #   tests/vm/run.sh extras           EXTRAS in box.env, enable, update, disable, enable again, delete
 #   tests/vm/run.sh isolation        own apps held to their caps; an isolated VM reaches the internet only
 #   tests/vm/run.sh import           a guides-built server's HDD taken over by Lunchbox, then undone
+#   tests/vm/run.sh support          family members, admin logins, the support switch and release
 #   tests/vm/run.sh tailscale        install joining a real tailnet; apps over HTTPS (manual: needs a key)
 #   tests/vm/run.sh check <vm>       just the checks, on a test VM that's already installed
 #
@@ -636,6 +637,107 @@ scenario_import() {
   check "the apps stopped" vm_ssh "$b" '[[ -z $(sudo docker ps -q --filter label=lunchbox.app) ]]'
 }
 
+# --- family members, admin logins, the support switch and release (DESIGN.md §3, §7) -------------------
+
+# as_support <vm> [command]: SSH in as Matt would, with the support key, as the lunchbox user.
+as_support() {
+  local vm=$1
+  shift
+  ssh -q -i "$RUN/support-key" -p "$(_vm_port "$vm")" -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
+      -o ConnectTimeout=5 -o BatchMode=yes lunchbox@127.0.0.1 "${@:-true}"
+}
+can_login() { vm_ssh "$1" "sudo /root/accounts.sh login $2 '$3' '$4'"; }
+support_shut() { ! as_support "$1"; }
+reinstall_then_shut() { vm_ssh "$1" 'sudo lunchbox install' >/dev/null 2>&1; support_shut "$1"; }
+release_unconfirmed_refused() { ! vm_ssh "$1" 'sudo lunchbox release --report off --updates stop' >/dev/null 2>&1; }
+bob_signs_in() { can_login "$1" nextcloud bob "$2" && can_login "$1" immich bob@test.invalid "$2"; }
+admin_login() { # <vm> <app>: "login password" from lunchbox admin-login
+  vm_ssh "$1" "sudo lunchbox admin-login $2 2>/dev/null" | sed -n 's/^.* admin login: //p; s/^Password: //p' | paste -sd' '
+}
+
+scenario_support() {
+  local vm=lunchbox-test-sp app login pw
+  vm_prepare
+  make_release || return 1
+  ssh-keygen -q -t ed25519 -N '' -C support-test -f "$RUN/support-key"
+  say "fresh VM: $vm, a sold box (support keys and the lunchbox user, as the stick sets up), extras on"
+  VMS+=("$vm")
+  vm_up "$vm" 2241
+  vm_copy "$vm" "$RUN/support-key.pub" /tmp/support-keys
+  vm_ssh "$vm" 'sudo useradd -m -s /bin/bash -G sudo lunchbox && sudo passwd -l lunchbox >/dev/null &&
+    sudo install -D -m 644 /tmp/support-keys /etc/lunchbox/support-keys'
+  install_box "$vm" $'DOMAIN=lunchbox-test.invalid\nTAILSCALE=off\nEXTRAS=navidrome jellyfin' || { FAIL=$((FAIL + 1)); return 1; }
+  vm_copy "$vm" tests/vm/accounts.sh /tmp/accounts.sh
+  vm_ssh "$vm" 'sudo install -m 755 /tmp/accounts.sh /root/'
+  check "every app healthy" vm_ssh "$vm" 'sudo lunchbox health'
+  check "support on: Matt's key logs in as lunchbox" as_support "$vm"
+  check "no password logins, no root logins" vm_ssh "$vm" 'sudo sshd -T | grep -qx "passwordauthentication no" && sudo sshd -T | grep -qx "permitrootlogin no"'
+  check "the heartbeat says support: on" vm_ssh "$vm" 'sudo lunchbox heartbeat --print 2>/dev/null | jq -e ".support == \"on\"" >/dev/null'
+
+  say "family members"
+  printf 'ana-test-only-1\n' | vm_ssh "$vm" 'sudo lunchbox family add ana --name "Ana Test" --email ana@test.invalid' \
+    > "$RUN/$vm-family.log" 2>&1 || tail -20 "$RUN/$vm-family.log"
+  check "Ana signs in to Immich with her email" can_login "$vm" immich ana@test.invalid ana-test-only-1
+  for app in nextcloud navidrome jellyfin; do
+    check "Ana signs in to $app as ana" can_login "$vm" "$app" ana ana-test-only-1
+  done
+  check "her Immich storage label is ana, and she isn't an admin" vm_ssh "$vm" '
+    sudo /root/accounts.sh immich-user ana@test.invalid | jq -e ".storageLabel == \"ana\" and .isAdmin == false" >/dev/null'
+  check "her password isn't written down anywhere" vm_ssh "$vm" '! sudo grep -rq ana-test-only-1 /etc/lunchbox /var/lib/lunchbox /var/log 2>/dev/null'
+  vm_ssh "$vm" 'sudo lunchbox family add bob --name "Bob Test" --email bob@test.invalid --later' > "$RUN/$vm-family-later.log" 2>&1 || true
+  pw=$(sed -n 's/^One-off password for Bob Test: //p' "$RUN/$vm-family-later.log")
+  check "--later: a one-off password, shown once" test -n "$pw"
+  check "Bob signs in with it" bob_signs_in "$vm" "$pw"
+  check "  …must change it at first sign-in" vm_ssh "$vm" '
+    sudo /root/accounts.sh immich-user bob@test.invalid | jq -e ".shouldChangePassword == true" >/dev/null'
+  check "the family list" vm_ssh "$vm" 'sudo lunchbox family list | grep -q "^ana" && sudo lunchbox family list | grep -q "^bob"'
+
+  vm_ssh "$vm" 'sudo lunchbox family remove ana' > "$RUN/$vm-family-remove.log" 2>&1 || tail -20 "$RUN/$vm-family-remove.log"
+  check "removed: Ana can't sign in to Immich" vm_ssh "$vm" '! sudo /root/accounts.sh login immich ana@test.invalid ana-test-only-1'
+  for app in nextcloud navidrome jellyfin; do
+    check "removed: Ana can't sign in to $app" vm_ssh "$vm" "! sudo /root/accounts.sh login $app ana ana-test-only-1"
+  done
+  check "  …but her Immich account is kept, for ten years" vm_ssh "$vm" '
+    sudo /root/accounts.sh immich-user ana@test.invalid | jq -e ".deletedAt != null" >/dev/null'
+  printf 'ana-test-only-2\n' | vm_ssh "$vm" 'sudo lunchbox family add ana --name "Ana Test" --email ana@test.invalid' \
+    > "$RUN/$vm-family-back.log" 2>&1 || tail -20 "$RUN/$vm-family-back.log"
+  for app in immich nextcloud navidrome jellyfin; do
+    login=ana; [[ $app == immich ]] && login=ana@test.invalid
+    check "added again: Ana back in $app" can_login "$vm" "$app" "$login" ana-test-only-2
+  done
+
+  say "one-off admin logins"
+  for app in immich nextcloud collabora navidrome jellyfin; do
+    read -r login pw <<<"$(admin_login "$vm" "$app")"
+    check "admin-login $app works ($login)" can_login "$vm" "$app" "$login" "$pw"
+  done
+  read -r login pw <<<"$(admin_login "$vm" immich)"
+  sleep 1
+  admin_login "$vm" immich >/dev/null
+  check "a second Immich admin-login ends the first one's password" vm_ssh "$vm" "! sudo /root/accounts.sh login immich '$login' '$pw'"
+
+  say "the support switch"
+  vm_ssh "$vm" 'sudo lunchbox support off --by test' > "$RUN/$vm-support.log" 2>&1
+  check "off: Matt's key no longer logs in" support_shut "$vm"
+  check "off: support-login refused" vm_ssh "$vm" '! sudo lunchbox support-login immich'
+  check "off: the heartbeat says so, and isn't failing for it" vm_ssh "$vm" '
+    sudo lunchbox heartbeat --print 2>/dev/null | jq -e ".support == \"off\" and (.problems | map(select(test(\"support\"))) | length == 0)" >/dev/null'
+  check "off: a re-install leaves it off" reinstall_then_shut "$vm"
+  vm_ssh "$vm" 'sudo lunchbox support on --by test' >> "$RUN/$vm-support.log" 2>&1
+  check "on again: Matt's key logs in" as_support "$vm"
+
+  say "lunchbox release"
+  check "release refuses without a confirmation" release_unconfirmed_refused "$vm"
+  vm_ssh "$vm" 'sudo lunchbox release --report off --updates stop --yes' > "$RUN/$vm-release.log" 2>&1
+  check "released: Matt's key no longer logs in" support_shut "$vm"
+  check "released: the keys are gone from the box" vm_ssh "$vm" '! sudo test -e /etc/lunchbox/support-keys && ! sudo grep -rq support-test /etc/ssh'
+  check "released: support can't be turned on again" vm_ssh "$vm" '! sudo lunchbox support on'
+  check "released: updates stopped, and a re-install keeps them stopped" vm_ssh "$vm" '
+    ! systemctl is-enabled -q lunchbox-update.timer && sudo lunchbox install >/dev/null 2>&1 && ! systemctl is-enabled -q lunchbox-update.timer'
+  check "released: the backup and heartbeat timers carry on" vm_ssh "$vm" 'systemctl is-enabled -q lunchbox-backup.timer && systemctl is-enabled -q lunchbox-heartbeat.timer'
+  check "released: the family can still sign in" can_login "$vm" nextcloud ana ana-test-only-2
+}
+
 case ${1:-} in
   install) shift; scenario_install "$@" || true ;;
   tailscale) scenario_tailscale || true ;;
@@ -644,8 +746,9 @@ case ${1:-} in
   extras)  scenario_extras || true ;;
   isolation) scenario_isolation || true ;;
   import)  scenario_import || true ;;
+  support) scenario_support || true ;;
   check)   check_box "$2" ;;   # the checks alone, on a VM that's already installed (for development)
-  *) sed -n '2,15s/^# \{0,1\}//p' "$0"; exit 2 ;;
+  *) sed -n '2,16s/^# \{0,1\}//p' "$0"; exit 2 ;;
 esac
 say "$PASS passed, $FAIL failed (logs in $RUN)"
 (( FAIL == 0 ))

@@ -25,6 +25,16 @@
 #                                          take over a server built from the Family Cloud guides, on its HDD
 #   lunchbox backup setup --existing <rclone.conf>
 #                                          carry on the guides' B2 backup (same bucket and passwords)
+#   lunchbox family add <username> --name <name> --email <email> [--later]
+#                                          accounts in every app (asks for their password twice, or reads it
+#                                          from stdin; --later makes a one-off password to change at sign-in)
+#   lunchbox family remove <username> | list
+#                                          remove: can't sign in any more; their photos and files stay
+#   lunchbox support [on|off]              the customer's support switch: off stops Matt logging in
+#   lunchbox admin-login <app>             a one-off admin login for an app (immich, nextcloud, collabora,
+#                                          navidrome, jellyfin); support-login is the same, for Matt
+#   lunchbox release [--report off|keep|<url>] [--updates keep|stop]
+#                                          leave support for good; the box becomes a DIY box
 #   lunchbox status [--fingerprint]        versions and health; --fingerprint prints what every box shares
 #   lunchbox health                        exits 0 if every app is healthy
 #   lunchbox version
@@ -32,7 +42,7 @@ set -euo pipefail
 
 LUNCHBOX_HOME=$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)
 export LUNCHBOX_HOME
-for f in common config manifest system disks compose tailscale journal snapshot update backup heartbeat extras ownapps vm import; do
+for f in common config manifest system disks compose tailscale journal snapshot update backup heartbeat extras ownapps vm import support family; do
   # shellcheck source=/dev/null
   source "$LUNCHBOX_HOME/lib/$f.sh"
 done
@@ -187,6 +197,7 @@ cmd_install() {
   install_self
   if [[ $TAILSCALE != off ]]; then ts_join; fi
   install_domain
+  support_sshd
   if guides_disk; then
     system_units
     log "the data disk holds a server built from the guides: run lunchbox import --from-guides to bring its apps across (DESIGN.md §12)"
@@ -726,6 +737,127 @@ cmd_import() {
   log "import: to carry on the guides' B2 backup: lunchbox backup setup --existing <the guides' rclone.conf>"
 }
 
+# --- family members, support, release (DESIGN.md §3, §7) ----------------------------------------------
+
+# read_new_password <prompt>: on a terminal, asks twice without showing it; otherwise reads one line
+# from stdin (the support panel). Prints it.
+read_new_password() {
+  local a b
+  if [[ -t 0 ]]; then
+    read -rsp "$1: " a; echo >&2
+    read -rsp "Again: " b; echo >&2
+    [[ $a == "$b" ]] || { warn "the two didn't match"; return 1; }
+  else
+    IFS= read -r a || true
+  fi
+  [[ -n $a ]] || return 1
+  printf '%s' "$a"
+}
+
+cmd_family() {
+  local sub=${1:-} u='' name='' email='' later=0 pw failed=''
+  shift || true
+  config_load >/dev/null 2>&1 || true
+  case $sub in
+    add)
+      u=${1:-}
+      shift || true
+      while (( $# )); do
+        case $1 in
+          --name) name=$2; shift 2 ;;
+          --email) email=$2; shift 2 ;;
+          --later) later=1; shift ;;
+          *) die "family add: unknown option $1" ;;
+        esac
+      done
+      [[ -n $u && -n $name && -n $email ]] || die "family add <username> --name <name> --email <email> [--later]"
+      install_domain 2>/dev/null
+      if (( later )); then
+        pw=$(random_secret 12)
+      else
+        pw=$(read_new_password "Password for $name (at least 10 characters)") || die "no password"
+      fi
+      if failed=$(family_add "$u" "$name" "$email" "$pw" "$later"); then
+        log "$name can sign in: Immich with $email, the other apps as $u"
+      else
+        [[ -n $failed ]] || exit 1
+        warn "$name's accounts are set up except in: $failed (run the same command again to retry)"
+      fi
+      # The one-off password goes to the terminal (stdout) only, never in a log.
+      if (( later )); then
+        printf 'One-off password for %s: %s\n(Ask them to change it when they first sign in.)\n' "$name" "$pw"
+      fi
+      [[ -z $failed ]]
+      ;;
+    remove)
+      [[ -n ${1:-} ]] || die "family remove <username>"
+      family_remove "$1" >/dev/null || die "couldn't remove $1 everywhere; run it again"
+      log "$1 can't sign in any more; their photos and files are kept"
+      ;;
+    list|"") family_list ;;
+    *) die "family: add, remove or list" ;;
+  esac
+}
+
+# The apps admin-login knows.
+ADMIN_LOGIN_APPS=(immich nextcloud collabora navidrome jellyfin)
+
+cmd_admin_login() {
+  local app=${1:-} login
+  config_load >/dev/null 2>&1 || true
+  [[ " ${ADMIN_LOGIN_APPS[*]} " == *" $app "* ]] || die "admin-login <app>: ${ADMIN_LOGIN_APPS[*]}"
+  [[ " $(enabled_apps | paste -sd' ') " == *" $app "* ]] || die "$app isn't enabled on this box"
+  login=$("${app}_admin_password") || die "$app: couldn't make an admin login"
+  log "$app: one-off admin login made (by ${SUDO_USER:-root})"
+  printf '%s admin login: %s\nPassword: %s\n' "$app" "${login%% *}" "${login#* }"
+}
+
+cmd_support_login() {
+  [[ $(support_state) == on ]] || die "support is $(support_state) on this box"
+  cmd_admin_login "$@"
+}
+
+cmd_support() {
+  local who=${SUDO_USER:-root}
+  [[ ${2:-} == --by ]] && who=${3:-?}
+  case ${1:-} in
+    on|off) support_set "$1" "$who" ;;
+    ""|status)
+      echo "support: $(support_state)"
+      tail -5 "$LUNCHBOX_VAR/support.log" 2>/dev/null | sed 's/^/  /' || true ;;
+    *) die "support: on, off or status" ;;
+  esac
+}
+
+cmd_release() {
+  local report=keep updates=keep yes=0 who=${SUDO_USER:-root} answer
+  while (( $# )); do
+    case $1 in
+      --report) report=$2; shift 2 ;;
+      --updates) updates=$2; shift 2 ;;
+      --yes) yes=1; shift ;;
+      --by) who=$2; shift 2 ;;
+      *) die "release: unknown option $1" ;;
+    esac
+  done
+  config_load >/dev/null 2>&1 || true
+  [[ $(support_state) != none ]] || die "this box has no support to leave"
+  [[ $(support_state) != released ]] || { log "support was already left"; return 0; }
+  if (( ! yes )); then
+    [[ -t 0 ]] || die "release: confirm with --yes"
+    cat >&2 <<EOF
+Leaving support for good: Matt's keys are removed from this box and support can't be turned on again.
+Reporting: $report. Signed updates: $updates.
+Type release to go ahead:
+EOF
+    read -r answer
+    [[ $answer == release ]] || die "not released"
+  fi
+  support_release "$report" "$updates" "$who" || exit 1
+  log "support left for good. This box is now yours alone, like a DIY box."
+  log "last step: remove the share in your Tailscale console (Machines → $(hostname) → Share → remove the support tailnet)"
+}
+
 cmd_recover() {
   config_load >/dev/null 2>&1 || true
   install_domain 2>/dev/null
@@ -788,8 +920,13 @@ case ${1:-} in
   apps)    shift; cmd_apps "$@" ;;
   vm)      shift; cmd_vm "$@" ;;
   import)  shift; with_lock cmd_import "$@" ;;
+  family)  shift; with_lock cmd_family "$@" ;;
+  support) shift; cmd_support "$@" ;;
+  admin-login) shift; cmd_admin_login "$@" ;;
+  support-login) shift; cmd_support_login "$@" ;;
+  release) shift; with_lock cmd_release "$@" ;;
   status)  shift; cmd_status "$@" ;;
   health)  cmd_health ;;
   version) echo "$LUNCHBOX_VERSION" ;;
-  *) sed -n '3,31s/^# \{0,1\}//p' "$0"; exit 2 ;;
+  *) sed -n '3,40s/^# \{0,1\}//p' "$0"; exit 2 ;;
 esac

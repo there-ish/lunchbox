@@ -21,8 +21,9 @@ navidrome_prepare() {
 
 navidrome_ping() { curl -fsS -m 5 -o /dev/null "$NAVIDROME_URL/ping"; }
 
-# First start: the admin account, with a password nobody keeps (DESIGN.md §3). Family members get
-# ordinary accounts.
+# First start: the admin account. Its password is kept only as a root-only secret on the box (as
+# Collabora's is): Navidrome has no supported way to reset it, and Lunchbox needs it to add family
+# members, who get ordinary accounts (DESIGN.md §3).
 navidrome_first_start() {
   local dir
   dir=$(app_dir navidrome)
@@ -30,7 +31,7 @@ navidrome_first_start() {
   compose_up navidrome || return 1
   wait_for 300 navidrome_ping || { warn "navidrome didn't answer"; return 1; }
   curl -fsS -m 30 -o /dev/null -H 'Content-Type: application/json' \
-    --data "$(jq -nc --arg p "$(random_secret 40)" '{username: "support", password: $p}')" \
+    --data "$(jq -nc --arg p "$(secret navidrome-admin)" '{username: "support", password: $p}')" \
     "$NAVIDROME_URL/auth/createAdmin" || { warn "navidrome: couldn't create the admin account"; return 1; }
   touch "$dir/.lunchbox-installed"
   changed "navidrome: admin account"
@@ -47,3 +48,45 @@ navidrome_backup_excludes() { echo data/cache; }
 
 # What disable --delete-data removes from the data disk.
 navidrome_data_dirs() { echo music; }
+
+# --- family members and the admin (DESIGN.md §3) -------------------------------------------------------
+
+_nd_token() { # signs in as the admin; prints a session token
+  curl -fsS -m 30 -H 'Content-Type: application/json' \
+    --data "$(jq -nc --arg p "$(secret navidrome-admin)" '{username: "support", password: $p}')" \
+    "$NAVIDROME_URL/auth/login" | jq -er .token
+}
+_nd() { # <method> <path> <token> [json body]: Navidrome's own API
+  curl -fsS -m 30 -X "$1" -H "X-ND-Authorization: Bearer $3" -H 'Content-Type: application/json' \
+    ${4:+--data "$4"} "$NAVIDROME_URL/api$2"
+}
+_nd_user() { _nd GET /user "$1" | jq -c --arg u "$2" '[.[] | select(.userName == $u)][0] // empty'; }
+
+# navidrome_user_add <username> <name> <email> <password> <must change>: a new account, or a removed one
+# given the new password.
+navidrome_user_add() {
+  local token user
+  token=$(_nd_token) || { warn "navidrome: couldn't sign in as the admin"; return 1; }
+  user=$(_nd_user "$token" "$1")
+  if [[ -z $user ]]; then
+    _nd POST /user "$token" "$(jq -nc --arg u "$1" --arg n "$2" --arg e "$3" --arg p "$4" \
+      '{userName: $u, name: $n, email: $e, password: $p, isAdmin: false}')" >/dev/null
+  else
+    _nd PUT "/user/$(jq -r .id <<<"$user")" "$token" "$(jq -c --arg n "$2" --arg e "$3" --arg p "$4" \
+      '.name = $n | .email = $e | .password = $p' <<<"$user")" >/dev/null
+  fi
+}
+
+# navidrome_user_remove <username>: Navidrome has no "disabled", so their password is replaced with one
+# nobody knows. Their playlists stay.
+navidrome_user_remove() {
+  local token user
+  token=$(_nd_token) || { warn "navidrome: couldn't sign in as the admin"; return 1; }
+  user=$(_nd_user "$token" "$1")
+  [[ -n $user ]] || return 0
+  _nd PUT "/user/$(jq -r .id <<<"$user")" "$token" \
+    "$(jq -c --arg p "$(random_secret 40)" '.password = $p' <<<"$user")" >/dev/null
+}
+
+# navidrome_admin_password: prints the admin's login and password (lunchbox admin-login).
+navidrome_admin_password() { printf 'support %s\n' "$(secret navidrome-admin)"; }
