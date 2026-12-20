@@ -298,6 +298,16 @@ guides), adds its Homepage tile, and adds it to the nightly dumps, backup, healt
 `install`. `disable` stops it and removes its port and tile, but **keeps its data**; deleting the data
 needs `--delete-data` and a typed confirmation.
 
+As built (step 6): which extras are on is kept in `/var/lib/lunchbox/extras`, seeded once from
+`box.env`'s `EXTRAS` at the first install; after that `enable` and `disable` change it, and `box.env` is
+only the starting point (so a later `install` doesn't turn a disabled extra back on). Both set
+themselves up as the guides do, with an admin account whose password nobody keeps (§3): Navidrome's
+through its first-run API, Jellyfin's through its start-up wizard API, which also creates the Films, TV
+and Home videos libraries and turns on Quick Sync transcoding when the box has an Intel iGPU. **Jellyfin
+is the one app that listens on the home network** (port 8096 on every address, as in the guides), because
+TV apps find it there and can't use the tailnet; `enable jellyfin` prints the address to type into a
+TV. Everything else stays on 127.0.0.1 behind `tailscale serve`.
+
 Every manifest pins **every** extra, enabled anywhere or not, so a box can turn one on at any time and
 get the same tested version as everyone else. The updater only updates the apps a box has enabled, using
 the same transaction as the core apps (§5). "Every box identical" becomes "identical for the same set of
@@ -874,7 +884,14 @@ server on the host. A test VM is given that public key, never the real one.
    up into the same bucket; a damaged backup fails the restore test and the heartbeat. 25 checks passed
    on 20 Dec 2026. Not yet tested against real B2: `backup setup`'s bucket and key creation is unit
    tested against a stand-in, so the first real run is at the pilot's handover or on Matt's own account).
-6. Optional extras (`enable` / `disable`): Navidrome, Jellyfin. Nextcloud Notes added to every box's `nc_apps`.
+6. Optional extras (`enable` / `disable`): Navidrome, Jellyfin. Nextcloud Notes added to every box's `nc_apps`
+   (built 20 Dec 2026: `lib/extras.sh`, `apps/navidrome`, `apps/jellyfin`, `lunchbox enable|disable`.
+   `tests/vm/run.sh extras`: a box installed with `EXTRAS=navidrome` (healthy, 127.0.0.1 only, its admin
+   made, a Music tile); `enable jellyfin` (wizard done, libraries made, reachable from the LAN for TVs, a
+   Films tile, the TVs' address printed); an update moving both extras on (Navidrome 0.64.2 → 0.65.0,
+   Jellyfin 12.3 → 12.4); `disable navidrome` keeps its music and settings and a later `install` leaves it
+   off; enabling it again keeps its admin; `disable jellyfin --delete-data` deletes nothing on a wrong
+   answer and everything on its name. All 28 checks passed on 20 Dec 2026).
 7. Own apps (`lunchbox apps`), isolated VMs (`lunchbox vm`) and `lunchbox import` from a guides-style server (including the extras' data).
 8. Installer ISO, handover, support panel and `release`, `tools/` (make, sign, promote, new-box).
 9. **Rollout:** move Matt's server onto Lunchbox (the canary; §12); build the brother's OptiPlex and burn

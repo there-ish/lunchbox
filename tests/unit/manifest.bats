@@ -150,7 +150,7 @@ expect_reject() { # <reason>
 }
 
 @test "an app with no images, and a manifest with no apps" {
-  manifest '.apps.memos.images = {}'
+  manifest '.apps.navidrome.images = {}'
   expect_reject unpinned-image
   manifest '.apps = {}'
   expect_reject unpinned-image

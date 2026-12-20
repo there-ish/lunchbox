@@ -1,0 +1,6 @@
+# Added to Jellyfin's compose file when the box has an Intel iGPU (/dev/dri/renderD128): Quick Sync
+# transcoding, as in the guides (Optional Extras D3).
+services:
+  jellyfin:
+    devices:
+      - /dev/dri:/dev/dri

@@ -6,6 +6,7 @@
 #   tests/vm/run.sh install --twice  …then a second fresh VM must give the same fingerprint
 #   tests/vm/run.sh update           install release 1, then every failure case and the real update
 #   tests/vm/run.sh backup           back up a box, lose it, restore onto a fresh one
+#   tests/vm/run.sh extras           EXTRAS in box.env, enable, update, disable, enable again, delete
 #   tests/vm/run.sh tailscale        install joining a real tailnet; apps over HTTPS (manual: needs a key)
 #   tests/vm/run.sh check <vm>       just the checks, on a test VM that's already installed
 #
@@ -400,13 +401,77 @@ scenario_backup() {
   rm -rf "$share"
 }
 
+# --- optional extras (DESIGN.md §10, "VM: extras") -----------------------------------------------------
+
+scenario_extras() {
+  local vm=lunchbox-test-ex fp
+  vm_prepare
+  make_release
+  tools/make-manifest.sh tests/vm/release-2.spec.json > "$RUN/release-2.json" 2>>"$RUN/make-manifest.log"
+  say "fresh VM: $vm, installed at release 1 with EXTRAS=navidrome in box.env"
+  VMS+=("$vm")
+  vm_up "$vm" 2237
+  install_box "$vm" $'DOMAIN=lunchbox-test.invalid\nTAILSCALE=off\nEXTRAS=navidrome' || { FAIL=$((FAIL + 1)); return 1; }
+  check "every app healthy, Navidrome too" vm_ssh "$vm" 'sudo lunchbox health | grep -qx "navidrome ok" && sudo lunchbox health'
+  check "Navidrome on 127.0.0.1 only" vm_ssh "$vm" '! sudo ss -Htln | awk "{print \$4}" | grep -E "^(0\.0\.0\.0|\[::\]|\*):4533$"'
+  check "Navidrome's admin made, by nobody's password" vm_ssh "$vm" '
+    [[ $(curl -fs -o /dev/null -w "%{http_code}" -H "Content-Type: application/json" --data "{\"username\":\"x\",\"password\":\"y\"}" http://127.0.0.1:4533/auth/createAdmin) != 200 ]]'
+  check "a Music tile on Homepage" vm_ssh "$vm" 'sudo grep -q "Navidrome" /srv/lunchbox/state/apps/homepage/config/services.yaml'
+  vm_ssh "$vm" 'sudo python3 -c "
+import wave
+w = wave.open(\"/srv/lunchbox/data/music/test-tone.wav\", \"wb\"); w.setnchannels(1); w.setsampwidth(2); w.setframerate(8000)
+w.writeframes(bytes(16000)); w.close()"'
+
+  say "turn on Jellyfin"
+  vm_ssh "$vm" 'sudo lunchbox enable jellyfin' > "$RUN/$vm-enable-jellyfin.log" 2>&1 || tail -20 "$RUN/$vm-enable-jellyfin.log"
+  check "Jellyfin healthy" vm_ssh "$vm" 'sudo lunchbox health | grep -qx "jellyfin ok"'
+  check "its set-up wizard done" vm_ssh "$vm" 'curl -fs http://127.0.0.1:8096/System/Info/Public | jq -e ".StartupWizardCompleted == true" >/dev/null'
+  check "on the home network for TVs" vm_ssh "$vm" 'curl -fs "http://$(ip -4 route get 1.1.1.1 | sed -nE "s/.* src ([0-9.]+).*/\1/p"):8096/health" | grep -qx Healthy'
+  check "its media folders made" vm_ssh "$vm" 'sudo test -d "/srv/lunchbox/data/media/Home videos" -a -d /srv/lunchbox/data/media/_incoming/1-convert'
+  check "a Films tile on Homepage" vm_ssh "$vm" 'sudo grep -q "Jellyfin" /srv/lunchbox/state/apps/homepage/config/services.yaml'
+  check "the TVs' address shown" grep -q "TVs at home use http://" "$RUN/$vm-enable-jellyfin.log"
+  check "install afterwards changes nothing" install_unchanged "$vm"
+  fp=$(fingerprint_of "$vm")
+
+  say "an update with both extras on"
+  variant real '.serial = 2'
+  check "updated" test "$(update_with "$vm" real)" == ok
+  check "Navidrome updated to 0.65.0" test "$(app_version "$vm" navidrome)" == 0.65.0
+  check "Jellyfin updated to 12.4" test "$(app_version "$vm" jellyfin)" == 12.4
+  check "every app healthy" vm_ssh "$vm" 'sudo lunchbox health'
+
+  say "turn Navidrome off: its music is kept"
+  vm_ssh "$vm" 'sudo lunchbox disable navidrome' > "$RUN/$vm-disable.log" 2>&1 || tail -20 "$RUN/$vm-disable.log"
+  check "stopped" vm_ssh "$vm" '! sudo docker ps --format "{{.Names}}" | grep -qx navidrome'
+  check "the music kept" vm_ssh "$vm" 'sudo test -s /srv/lunchbox/data/music/test-tone.wav -a -d /srv/lunchbox/state/apps/navidrome/data'
+  check "its tile gone" vm_ssh "$vm" '! sudo grep -q "Navidrome" /srv/lunchbox/state/apps/homepage/config/services.yaml'
+  check "not in the health checks" vm_ssh "$vm" 'sudo lunchbox health && ! sudo lunchbox health | grep -q navidrome'
+  check "install leaves it off (box.env still lists it)" install_unchanged "$vm"
+
+  say "turn Navidrome on again"
+  vm_ssh "$vm" 'sudo lunchbox enable navidrome' > "$RUN/$vm-enable-navidrome.log" 2>&1 || tail -20 "$RUN/$vm-enable-navidrome.log"
+  check "healthy, at the box's version" vm_ssh "$vm" 'sudo lunchbox health | grep -qx "navidrome ok"'
+  check "the same admin and settings as before" bash -c "! grep -q 'admin account' '$RUN/$vm-enable-navidrome.log'"
+  check "its music still there" vm_ssh "$vm" 'sudo test -s /srv/lunchbox/data/music/test-tone.wav'
+
+  say "turn Jellyfin off and delete its data"
+  vm_ssh "$vm" 'echo nope | sudo lunchbox disable jellyfin --delete-data' > "$RUN/$vm-delete.log" 2>&1 || true
+  check "a wrong answer deletes nothing" vm_ssh "$vm" 'sudo test -d /srv/lunchbox/data/media -a -d /srv/lunchbox/state/apps/jellyfin'
+  vm_ssh "$vm" 'echo jellyfin | sudo lunchbox disable jellyfin --delete-data' >> "$RUN/$vm-delete.log" 2>&1 || true
+  check "typing its name deletes it" vm_ssh "$vm" '! sudo test -e /srv/lunchbox/data/media -o -e /srv/lunchbox/state/apps/jellyfin'
+  check "port 8096 closed" vm_ssh "$vm" '! sudo ss -Htln | grep -q ":8096 "'
+  check "every app healthy" vm_ssh "$vm" 'sudo lunchbox health'
+  check "install afterwards changes nothing" install_unchanged "$vm"
+}
+
 case ${1:-} in
   install) shift; scenario_install "$@" || true ;;
   tailscale) scenario_tailscale || true ;;
   update)  scenario_update || true ;;
   backup)  scenario_backup || true ;;
+  extras)  scenario_extras || true ;;
   check)   check_box "$2" ;;   # the checks alone, on a VM that's already installed (for development)
-  *) sed -n '2,12s/^# \{0,1\}//p' "$0"; exit 2 ;;
+  *) sed -n '2,13s/^# \{0,1\}//p' "$0"; exit 2 ;;
 esac
 say "$PASS passed, $FAIL failed (logs in $RUN)"
 (( FAIL == 0 ))

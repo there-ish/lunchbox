@@ -1,0 +1,29 @@
+# Lunchbox template jellyfin/v12: films, TV and home videos, as in the guides (Optional Extras D). The
+# one app also on the home network (port 8096 on every address), because TVs and Chromecasts can't run
+# Tailscale; no router ports are opened, and it only gets anyone as far as Jellyfin's login. The media
+# folder is read-only to Jellyfin. Values come from .env.
+name: jellyfin
+
+services:
+  jellyfin:
+    image: ${IMG_JELLYFIN}
+    container_name: jellyfin
+    cgroup_parent: lunchbox.slice
+    oom_score_adj: -500
+    restart: unless-stopped
+    labels:
+      lunchbox.app: jellyfin
+    ports:
+      - "8096:8096"
+    environment:
+      TZ: ${TZ}
+    volumes:
+      - ./config:/config
+      - ./cache:/cache
+      - ${DATA_DIR}/media:/media:ro
+    networks:
+      - lunchbox
+
+networks:
+  lunchbox:
+    external: true

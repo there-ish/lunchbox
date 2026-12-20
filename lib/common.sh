@@ -13,7 +13,7 @@ _LUNCHBOX_COMMON=1
 
 # The order apps are updated in (DESIGN.md §5): Immich last, because its migrations take longest.
 # shellcheck disable=SC2034  # used by the files that source this one
-LUNCHBOX_APP_ORDER=(nextcloud collabora homepage navidrome memos jellyfin immich)
+LUNCHBOX_APP_ORDER=(nextcloud collabora homepage navidrome jellyfin immich)
 
 log()  { printf '%s lunchbox: %s\n' "$(date -u +%FT%TZ)" "$*" >&2; }
 warn() { log "warning: $*"; }

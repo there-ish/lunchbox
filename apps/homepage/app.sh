@@ -51,6 +51,7 @@ EOF
           type: nextcloud
           url: http://nextcloud
           key: "{{HOMEPAGE_VAR_NEXTCLOUD_TOKEN}}"
+$(homepage_extra_tiles)
 - Admin:
     - Collabora:
         icon: mdi-file-document-edit
@@ -77,6 +78,29 @@ EOF
       dateStyle: long
       timeStyle: short
 EOF
+}
+
+# Tiles for the extras that are on (guides, Optional Extras A2 and D8).
+homepage_extra_tiles() {
+  if extra_enabled navidrome; then
+    cat <<EOF
+    - Music:
+        icon: navidrome.png
+        description: Navidrome
+        href: https://$LB_DOMAIN:8444
+        siteMonitor: http://navidrome:4533/ping
+EOF
+  fi
+  if extra_enabled jellyfin; then
+    cat <<EOF
+    - Films:
+        icon: jellyfin.png
+        description: Jellyfin
+        href: https://$LB_DOMAIN:8447
+        siteMonitor: http://jellyfin:8096/health
+EOF
+  fi
+  return 0
 }
 
 homepage_configure() { :; }

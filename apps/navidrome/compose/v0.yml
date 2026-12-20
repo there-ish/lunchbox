@@ -1,0 +1,36 @@
+# Lunchbox template navidrome/v0: music, as in the guides (Optional Extras A). The music folder is
+# read-only to Navidrome. Values come from .env.
+name: navidrome
+
+services:
+  navidrome:
+    image: ${IMG_NAVIDROME}
+    container_name: navidrome
+    cgroup_parent: lunchbox.slice
+    oom_score_adj: -500
+    restart: unless-stopped
+    labels:
+      lunchbox.app: navidrome
+    ports:
+      - "127.0.0.1:4533:4533"
+    environment:
+      TZ: ${TZ}
+      ND_SCANSCHEDULE: 1h
+      ND_LOGLEVEL: info
+      ND_SCANNER_PURGEMISSING: full
+      ND_ENABLEINSIGHTSCOLLECTOR: "false"
+    volumes:
+      - ./data:/data
+      - ${DATA_DIR}/music:/music:ro
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:4533/ping"]
+      interval: 30s
+      timeout: 5s
+      retries: 5
+      start_period: 60s
+    networks:
+      - lunchbox
+
+networks:
+  lunchbox:
+    external: true

@@ -50,15 +50,14 @@
         }
       }
     },
-    "memos": {
-      "version": "0.25.3",
-      "template": "memos/v0.25",
+    "navidrome": {
+      "version": "0.65.0",
+      "template": "navidrome/v0",
       "images": {
-        "memos": "docker.io/neosmemo/memos:0.25.3@sha256:0000000000000000000000000000000000000000000000000000000000000006"
+        "navidrome": "docker.io/deluan/navidrome:0.65.0@sha256:0000000000000000000000000000000000000000000000000000000000000006"
       },
       "upgrade_from": [
-        "0.24.*",
-        "0.25.*"
+        "0.*"
       ]
     }
   }

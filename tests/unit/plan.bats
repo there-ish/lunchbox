@@ -42,13 +42,13 @@ installed() { echo "$1" > "$I"; }
 @test "an extra that isn't enabled stays off" {
   installed '{"lunchbox": "1.2.0", "apps": {"immich": {"version": "v2.6.1"}}}'
   run manifest_plan "$M" "$I"
-  [[ $output != *memos* ]]
+  [[ $output != *navidrome* ]]
 }
 
 @test "an enabled extra is updated before Immich" {
-  installed '{"lunchbox": "1.2.0", "apps": {"immich": {"version": "v2.5.6"}, "memos": {"version": "0.24.1"}}}'
+  installed '{"lunchbox": "1.2.0", "apps": {"immich": {"version": "v2.5.6"}, "navidrome": {"version": "0.64.2"}}}'
   run manifest_plan "$M" "$I"
-  [[ $output == $'memos 0.24.1 0.25.3\nimmich v2.5.6 v2.6.1' ]]
+  [[ $output == $'navidrome 0.64.2 0.65.0\nimmich v2.5.6 v2.6.1' ]]
 }
 
 @test "an installed app the manifest doesn't mention is kept as it is" {

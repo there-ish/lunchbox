@@ -60,6 +60,26 @@
       "upgrade_from": [
         "v2.*"
       ]
+    },
+    "navidrome": {
+      "version": "0.65.0",
+      "template": "navidrome/v0",
+      "images": {
+        "navidrome": "docker.io/deluan/navidrome:0.65.0"
+      },
+      "upgrade_from": [
+        "0.*"
+      ]
+    },
+    "jellyfin": {
+      "version": "12.4",
+      "template": "jellyfin/v12",
+      "images": {
+        "jellyfin": "docker.io/jellyfin/jellyfin:12.4"
+      },
+      "upgrade_from": [
+        "12.*"
+      ]
     }
   }
 }

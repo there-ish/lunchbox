@@ -35,16 +35,24 @@ ts_join() {
   changed "joined the tailnet as $name"
 }
 
-# ts_serve: publishes the apps on the tailnet over HTTPS. Needs MagicDNS and HTTPS certificates on in
-# the tailnet's settings.
+# ts_serve [extra…]: publishes the apps, and the extras named (each sets <NAME>_SERVE), on the tailnet
+# over HTTPS. Needs MagicDNS and HTTPS certificates on in the tailnet's settings.
 ts_serve() {
-  local before after map
+  local before after map e v maps=("${TS_SERVE[@]}")
   ts_running || { warn "not in a tailnet: apps not published yet"; return 0; }
+  for e; do v=${e^^}_SERVE; maps+=("${!v}"); done
   before=$(tailscale serve status --json 2>/dev/null)
-  for map in "${TS_SERVE[@]}"; do
+  for map in "${maps[@]}"; do
     timeout 60 tailscale serve --bg --https="${map%%:*}" "http://127.0.0.1:${map#*:}" >/dev/null ||
       { warn "tailscale serve failed for port ${map%%:*}: are HTTPS certificates on in the tailnet?"; return 1; }
   done
   after=$(tailscale serve status --json 2>/dev/null)
   [[ $before == "$after" ]] || changed "published the apps with tailscale serve"
+}
+
+# ts_unserve <https port>: stops publishing a port (an extra that's turned off).
+ts_unserve() {
+  ts_running || return 0
+  tailscale serve status --json 2>/dev/null | jq -e --arg p "$1" '.TCP[$p]' >/dev/null || return 0
+  timeout 60 tailscale serve --https="$1" off >/dev/null && changed "stopped publishing port $1"
 }

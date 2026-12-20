@@ -13,6 +13,9 @@
 #   lunchbox restore [--s3 <url> | --folder <dir>] [--overwrite]
 #                                          put a backup back onto this (freshly installed) box
 #   lunchbox heartbeat [--print]           report to REPORT_URL (the daily timer runs this)
+#   lunchbox enable <extra>                turn on an optional extra: navidrome (music), jellyfin (films)
+#   lunchbox disable <extra> [--delete-data]
+#                                          turn it off; its data is kept unless --delete-data
 #   lunchbox status [--fingerprint]        versions and health; --fingerprint prints what every box shares
 #   lunchbox health                        exits 0 if every app is healthy
 #   lunchbox version
@@ -20,14 +23,14 @@ set -euo pipefail
 
 LUNCHBOX_HOME=$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)
 export LUNCHBOX_HOME
-for f in common config manifest system disks compose tailscale journal snapshot update backup heartbeat; do
+for f in common config manifest system disks compose tailscale journal snapshot update backup heartbeat extras; do
   # shellcheck source=/dev/null
   source "$LUNCHBOX_HOME/lib/$f.sh"
 done
-# Install order: Collabora before Nextcloud (Nextcloud Office connects to it), Immich before Homepage
-# (Homepage's tile needs Immich's key).
-CORE_APPS=(collabora nextcloud immich homepage)
-for f in "${CORE_APPS[@]}"; do
+# Install order (enabled_apps, lib/extras.sh): Collabora before Nextcloud (Nextcloud Office connects to
+# it), Immich before Homepage (Homepage's tile needs Immich's key), Homepage last (its tiles show the
+# extras).
+for f in "${CORE_APPS[@]}" "${EXTRA_APPS[@]}"; do
   # shellcheck source=/dev/null
   source "$LUNCHBOX_HOME/apps/$f/app.sh"
 done
@@ -138,7 +141,7 @@ install_record() {
   serial=$(jq -r .serial "$LUNCHBOX_MANIFEST")
   cur=$(jq --arg l "$LUNCHBOX_VERSION" --argjson s "$serial" \
           '.lunchbox = $l | .serial = (.serial // $s) | .apps = (.apps // {})' <<<"$cur")
-  for app in "${CORE_APPS[@]}"; do
+  for app in $(enabled_apps); do
     jq -e --arg a "$app" '.apps[$a]' <<<"$cur" >/dev/null && continue
     cur=$(jq --arg a "$app" --arg v "$(manifest_app "$app" version)" --argjson s "$serial" \
             '.apps[$a] = {version: $v, serial: $s}' <<<"$cur")
@@ -157,6 +160,7 @@ cmd_install() {
   done
   system_preflight || exit 1
   config_load || exit 1
+  extras_init "$EXTRAS" || exit 1
   log "Lunchbox $LUNCHBOX_VERSION: installing (channel $CHANNEL)"
   [[ ! -f $(journal_file) ]] || update_recover
   system_packages
@@ -174,8 +178,9 @@ cmd_install() {
   if [[ $TAILSCALE != off ]]; then ts_join; fi
   install_domain
   local app
-  for app in "${CORE_APPS[@]}"; do install_app "$app"; done
-  if [[ $TAILSCALE != off ]]; then ts_serve; fi
+  for app in $(enabled_apps); do install_app "$app"; done
+  # shellcheck disable=SC2046
+  if [[ $TAILSCALE != off ]]; then ts_serve $(extras_enabled); fi
   install_record
   system_units
   if (( LUNCHBOX_CHANGES == 0 )); then
@@ -302,7 +307,8 @@ cmd_backup_setup() {
   # follow over the next nights.
   log "backup: first upload of the settings and databases"
   install_domain 2>/dev/null
-  backup_prepare "${CORE_APPS[@]}" || exit 1
+  # shellcheck disable=SC2046
+  backup_prepare $(enabled_apps) || exit 1
   lb_rclone copy "$LUNCHBOX_DATA" crypt: --include 'hostconfig/**' --include 'dbdumps/nightly/**' \
     --include 'state-copy/**' --transfers 8 || die "the first upload failed"
   cmp -s <(lb_rclone cat crypt:hostconfig/lunchbox/etc/box.env) "$LUNCHBOX_ETC/box.env" ||
@@ -316,7 +322,8 @@ cmd_backup_run() {
   install_domain 2>/dev/null
   exec 8>"$LUNCHBOX_VAR/backup.lock"
   flock -n 8 || { log "backup: the last upload is still going; skipping tonight"; return 0; }
-  LUNCHBOX_LOCK_WAIT=3600 with_lock backup_prepare "${CORE_APPS[@]}" || { backup_record failed preparing; return 1; }
+  # shellcheck disable=SC2046
+  LUNCHBOX_LOCK_WAIT=3600 with_lock backup_prepare $(enabled_apps) || { backup_record failed preparing; return 1; }
   backup_upload || { backup_record failed upload; return 1; }
   backup_record ok
 }
@@ -364,11 +371,21 @@ cmd_restore() {
     rm -rf "$tmp" "$BACKUP_CONF"
     die "nothing readable in that bucket: check the key and both passwords"
   fi
-  if ! restore_versions_match "$tmp/hc/var/installed.json" "$LUNCHBOX_VAR/installed.json" >&2; then
+  # Extras the backup has and this box hasn't turned on yet: compared with this box's manifest, and
+  # turned on once it's sure the restore can go ahead.
+  local here want=()
+  here=$(cat "$LUNCHBOX_VAR/installed.json")
+  for app in $(jq -r '.apps | keys[]' "$tmp/hc/var/installed.json"); do
+    if ! is_extra "$app" || extra_enabled "$app"; then continue; fi
+    here=$(jq --arg a "$app" --arg v "$(manifest_app "$app" version 2>/dev/null || echo none)" '.apps[$a] = {version: $v}' <<<"$here")
+    want+=("$app")
+  done
+  if ! restore_versions_match "$tmp/hc/var/installed.json" <(echo "$here") >&2; then
     rm -rf "$tmp"
     die "the backup is from different app versions; install this box at the backup's manifest (serial $(jq -r .serial "$tmp/hc/var/installed.json" 2>/dev/null)) first"
   fi
   rm -rf "$tmp"
+  for app in "${want[@]}"; do extras_add "$app"; log "restore: turning on $app, as on the backed-up box"; done
 
   log "restore: downloading the backup (photos and files take a while)"
   mkdir -p "$(dirname "$BACKUP_LOG")"
@@ -376,11 +393,14 @@ cmd_restore() {
     --log-file "$BACKUP_LOG" --log-level INFO || die "the download failed; run lunchbox restore again to carry on"
 
   log "restore: putting the apps back"
-  for app in "${CORE_APPS[@]}"; do compose "$app" down >/dev/null 2>&1 || true; done
+  for app in $(enabled_apps); do compose "$app" down >/dev/null 2>&1 || true; done
   rsync -a --delete "$LUNCHBOX_DATA/hostconfig/lunchbox/etc/secrets/" "$LUNCHBOX_ETC/secrets/"
   chmod 0700 "$LUNCHBOX_ETC/secrets"; chmod 0600 "$LUNCHBOX_ETC"/secrets/*
-  for app in "${CORE_APPS[@]}"; do
+  for app in $(enabled_apps); do
     local excl=() p
+    # An extra turned on here but not on the backed-up box keeps its new, empty set-up.
+    [[ -d $LUNCHBOX_DATA/state-copy/$app ]] || continue
+    snapshot_ensure_subvolume "$app"
     if declare -F "${app}_backup_excludes" >/dev/null; then
       for p in $("${app}_backup_excludes"); do excl+=(--exclude "/$p"); done
     fi
@@ -390,10 +410,13 @@ cmd_restore() {
     _app_hook restore_db "$app" "$LUNCHBOX_DATA/dbdumps/nightly" || die "$app: restoring its database failed"
   done
   disks_data
-  for app in "${CORE_APPS[@]}"; do
+  for app in $(enabled_apps); do
     install_app "$app" || die "$app didn't come back after the restore"
     _app_hook after_restore "$app" || warn "$app: finishing the restore had problems"
   done
+  install_record
+  # shellcheck disable=SC2046
+  if [[ $TAILSCALE != off ]]; then ts_serve $(extras_enabled); fi
   now_iso | write_atomic "$LUNCHBOX_VAR/backup-setup"
   log "restore: done. Photos: $(immich_count 2>/dev/null || echo ?), Nextcloud items: $(nextcloud_count 2>/dev/null || echo ?). Backups carry on to the same bucket."
 }
@@ -409,6 +432,56 @@ cmd_heartbeat() {
   [[ ${1:-} != --print ]] || jq . <<<"$body"
   log "heartbeat: $result${problems:+ ($(paste -sd';' <<<"$problems"))}"
   heartbeat_send "$body" "$result"
+}
+
+# --- optional extras (DESIGN.md §3) ------------------------------------------------------------------
+
+cmd_enable() {
+  local app=${1:-}
+  is_extra "$app" || die "enable: which extra? ${EXTRA_APPS[*]}"
+  config_load || exit 1
+  [[ -f $LUNCHBOX_VAR/installed.json ]] || die "install the box first (lunchbox install)"
+  manifest_app "$app" version >/dev/null 2>&1 ||
+    die "this box's manifest doesn't include $app yet; it comes with the next update"
+  install_domain 2>/dev/null
+  extras_add "$app"
+  install_app "$app" || die "$app didn't start; it's left on, so lunchbox install retries it"
+  jq -e --arg a "$app" '.apps[$a]' "$LUNCHBOX_VAR/installed.json" >/dev/null ||
+    installed_set "$app" "$(manifest_app "$app" version)" "$(manifest_last_serial)"
+  install_app homepage
+  # shellcheck disable=SC2046
+  if [[ $TAILSCALE != off ]]; then ts_serve $(extras_enabled); fi
+  log "$app is on"
+  [[ $app != jellyfin ]] || log "TVs at home use $(jellyfin_lan_url)"
+}
+
+cmd_disable() {
+  local app=${1:-} delete='' typed v dir
+  is_extra "$app" || die "disable: which extra? ${EXTRA_APPS[*]}"
+  [[ ${2:-} != --delete-data ]] || delete=1
+  config_load || exit 1
+  install_domain 2>/dev/null
+  if [[ -d $(app_dir "$app") ]]; then compose "$app" down >/dev/null 2>&1 || true; fi
+  v=${app^^}_SERVE
+  [[ $TAILSCALE == off ]] || ts_unserve "${!v%%:*}"
+  if extra_enabled "$app"; then
+    extras_remove "$app"
+    jq --arg a "$app" 'del(.apps[$a])' "$LUNCHBOX_VAR/installed.json" | write_atomic "$LUNCHBOX_VAR/installed.json"
+    install_app homepage
+    changed "$app turned off"
+  fi
+  if [[ -z $delete ]]; then
+    log "$app is off. Its data is kept ($("${app}_data_dirs" | sed 's|^|data/|' | paste -sd' ') and its settings); lunchbox enable $app brings it back"
+    return 0
+  fi
+  echo "This deletes $app's settings and accounts, and everything in: $("${app}_data_dirs" | paste -sd' ')" >&2
+  echo "It can't be undone (B2 keeps deleted files for 30 days). Type $app to go ahead:" >&2
+  IFS= read -r typed || true
+  [[ $typed == "$app" ]] || die "not deleted"
+  dir=$(app_dir "$app")
+  if [[ -d $dir ]]; then btrfs subvolume delete "$dir" >/dev/null 2>&1 || rm -rf "$dir"; fi
+  for v in $("${app}_data_dirs"); do rm -rf "${LUNCHBOX_DATA:?}/$v"; done
+  log "$app's data deleted"
 }
 
 cmd_recover() {
@@ -427,7 +500,8 @@ fingerprint() {
   {
     echo "lunchbox $LUNCHBOX_VERSION"
     sha256sum < "$LUNCHBOX_MANIFEST"
-    for app in "${CORE_APPS[@]}"; do
+    echo "extras: $(extras_enabled | paste -sd' ')"
+    for app in $(enabled_apps); do
       echo "== $app"
       cat "$(app_dir "$app")/compose.yml"
       sed -E 's/^(DOMAIN|TZ|[A-Z_]*(PASSWORD|SECRET|KEY|TOKEN)[A-Z_]*)=.*/\1=<per box>/' "$(app_dir "$app")/.env"
@@ -439,7 +513,7 @@ fingerprint() {
 cmd_health() {
   local app bad=0
   config_load >/dev/null 2>&1 || true
-  for app in "${CORE_APPS[@]}"; do
+  for app in $(enabled_apps); do
     if compose_healthy "$app" && "${app}_health" >/dev/null 2>&1; then echo "$app ok"
     else echo "$app FAILING"; bad=1; fi
   done
@@ -461,8 +535,10 @@ case ${1:-} in
   backup)  shift; cmd_backup "$@" ;;
   restore) shift; LUNCHBOX_LOCK_WAIT=600 with_lock cmd_restore "$@" ;;
   heartbeat) shift; cmd_heartbeat "$@" ;;
+  enable)  shift; with_lock cmd_enable "$@" ;;
+  disable) shift; with_lock cmd_disable "$@" ;;
   status)  shift; cmd_status "$@" ;;
   health)  cmd_health ;;
   version) echo "$LUNCHBOX_VERSION" ;;
-  *) sed -n '3,19s/^# \{0,1\}//p' "$0"; exit 2 ;;
+  *) sed -n '3,22s/^# \{0,1\}//p' "$0"; exit 2 ;;
 esac

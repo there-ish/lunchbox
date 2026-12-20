@@ -93,3 +93,8 @@ compose_healthy() {
 compose_wait() {
   wait_for "$2" compose_healthy "$1" || { warn "$1 isn't healthy after $2 s"; compose "$1" ps -a >&2; return 1; }
 }
+
+# compose_image_is <app> <container> <manifest image key>: the container runs the manifest's image.
+compose_image_is() {
+  [[ $(docker inspect -f '{{.Config.Image}}' "$2" 2>/dev/null) == "$(manifest_image "$1" "$3")" ]]
+}
