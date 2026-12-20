@@ -367,7 +367,7 @@ boxes just keep their current versions.
         "redis": "docker.io/library/redis:7.4.6-alpine@sha256:…"
       },
       "upgrade_from": ["32.*", "33.*"],
-      "nc_apps": { "calendar": "6.1.2", "contacts": "8.1.1" }
+      "nc_apps": { "calendar": { "version": "6.1.2", "url": "https://github.com/nextcloud-releases/calendar/releases/download/v6.1.2/calendar-v6.1.2.tar.gz", "sha256": "…" } }
     }
   }
 }
@@ -395,7 +395,7 @@ boxes just keep their current versions.
   updater won't jump: it reports "needs stepping-stone release", and the fix is to publish the
   intermediate version. That covers Nextcloud's one-major-at-a-time rule and Immich's "you must pass
   through vX" releases.
-- **`nc_apps`**: Nextcloud's own apps (Calendar, Contacts) are pinned too. App-store auto-updates are
+- **`nc_apps`**: Nextcloud's own apps (Calendar, Contacts, Nextcloud Office) are pinned too, each by version, download URL and sha256 (filled in by `tools/make-manifest.sh` from the app store). App-store auto-updates are
   turned off, and the updater installs these exact versions inside the same transaction.
 
 ### Signing: minisign (recommended), not cosign
@@ -727,14 +727,17 @@ lunchbox/
 ├── LICENSE                  GPL-3.0
 ├── CLAUDE.md                Working rules for this repo
 ├── bin/lunchbox             The one entry point (install, update, status, handover, backup, restore, rollback, report, selftest)
-├── lib/                     common.sh (logging, ensure_*), manifest.sh (fetch, verify), snapshot.sh (btrfs),
-│                            journal.sh, compose.sh (render templates), health.sh, report.sh, tailscale.sh,
-│                            backup.sh, secrets.sh
+├── VERSION                  this release's version
+├── lib/                     common.sh (logging, ensure_*), config.sh (box.env, secrets), manifest.sh (fetch,
+│                            verify, plan), snapshot.sh (btrfs), journal.sh, system.sh (packages, Docker, slice,
+│                            OS updates), disks.sh, compose.sh (render, pull, up, health), tailscale.sh;
+│                            later report.sh, backup.sh
 ├── apps/
 │   ├── immich/
 │   │   ├── compose/         v2.5.yml, v2.6.yml … (templates; digests filled in from the manifest)
 │   │   ├── hooks/           one-off migrations, named after the template they lead to
-│   │   ├── health.sh  dump.sh  restore.sh  init.sh (admin, settings, storage template)
+│   │   ├── app.sh           .env values, first start (admin, API key, settings), configure, health
+│   │   ├── dump.sh  restore.sh   (later builds)
 │   ├── nextcloud/           the same, plus occ helpers and pinned app installs
 │   ├── collabora/           compose template, health check (joined to Nextcloud on the `office` network)
 │   ├── homepage/            compose template and config (widgets use read-only keys, as in the guides)
@@ -770,14 +773,14 @@ days. Both checks use the Healthchecks API.
 
 ## 10. Test plan (VM-based)
 
-This laptop has KVM. Tests use **QEMU/KVM through libvirt** (`virt-install`, `virsh`), one VM at a time
+This laptop has KVM. Tests use **plain QEMU/KVM** (as the spike did, after libvirt's VM boot-looped), one VM at a time
 (8 cores and 16 GB here; a test VM gets 4 vCPU, 6 GB RAM, a 40 GB "SSD" disk and a 60 GB "data" disk,
-UEFI). The packages needed (`qemu-system-x86`, `libvirt`, `virtinst`, `minisign`, `shellcheck`, `bats`) are
-installed when building starts.
+UEFI). The packages needed (`qemu-system-x86`, `qemu-utils`, `genisoimage`, `minisign`, `shellcheck`, `bats`,
+`jq`) are installed when building starts.
 
-**Cleaning up:** `tests/vm/run.sh` destroys and undefines every VM and disk it created, from a `trap`,
+**Cleaning up:** `tests/vm/run.sh` stops every VM and deletes every disk it created, from a `trap`,
 whether the tests pass, fail or are interrupted. A final step lists any leftover `lunchbox-test-*`
-domains and fails if there are any.
+QEMU processes and fails if there are any.
 
 ### Layers
 
@@ -813,7 +816,11 @@ server on the host. A test VM is given that public key, never the real one.
 2. The `lib/` core with unit tests: manifest verification, journal, snapshot (done 20 Dec 2026:
    `lib/common.sh`, `manifest.sh`, `journal.sh`, `snapshot.sh`; 69 bats tests in `tests/unit`, run by
    `tests/run.sh` and GitHub Actions).
-3. `lunchbox install` for Immich, Nextcloud, Collabora and Homepage on the `debian` target; VM install tests.
+3. `lunchbox install` for Immich, Nextcloud, Collabora and Homepage on the `debian` target; VM install tests
+   (built 20 Dec 2026: `bin/lunchbox install|status|health`, `lib/` config, system, disks, compose and
+   tailscale, `apps/<app>/app.sh` and compose templates, `tools/make-manifest.sh`, `tests/vm/run.sh install`.
+   The VM test installs with Tailscale off; joining and `tailscale serve` get their first real run on the
+   canary or a test box with the `lunch-lady` tailnet, which needs MagicDNS and HTTPS certificates on).
 4. The updater with rollback; VM update and failure tests.
 5. Backup (`backup setup`) and restore; heartbeat and reporting.
 6. Optional extras (`enable` / `disable`): Navidrome, Memos, Jellyfin.

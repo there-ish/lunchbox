@@ -84,7 +84,17 @@ manifest_verify() {
              then "\($a).template" else empty end),
           (if (.upgrade_from | type) != "array" or (.upgrade_from | length) == 0
               or any(.upgrade_from[]; type != "string" or (test("^[A-Za-z0-9._*+-]+$") | not))
-             then "\($a).upgrade_from" else empty end)),
+             then "\($a).upgrade_from" else empty end),
+          (if has("nc_apps") then .nc_apps
+             | if type != "object" then "\($a).nc_apps" else to_entries[]
+               | select((.key | test("^[a-z0-9_]+$") | not)
+                   or (.value | type) != "object"
+                   or (.value.version | type) != "string"
+                   or (.value.version | test("^[A-Za-z0-9._+-]+$") | not)
+                   or (.value.url | type) != "string" or (.value.url | test("^https://") | not)
+                   or (.value.sha256 | type) != "string" or (.value.sha256 | test("^[0-9a-f]{64}$") | not))
+               | "\($a).nc_apps.\(.key)" end
+           else empty end)),
        (if has("lunchbox") then .lunchbox
           | (if (.version | type) != "string" or (.version | test("^[0-9]+\\.[0-9]+\\.[0-9]+$") | not)
                then "lunchbox.version" else empty end),

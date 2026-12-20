@@ -1,0 +1,206 @@
+#!/bin/bash
+# Lunchbox: turns a Debian 13 PC into a Family Cloud box and keeps it that way. See DESIGN.md.
+#
+#   lunchbox install [--manifest <file>]   set the box up, or check it's still set up (safe to re-run)
+#   lunchbox status [--fingerprint]        versions and health; --fingerprint prints what every box shares
+#   lunchbox health                        exits 0 if every app is healthy
+#   lunchbox version
+set -euo pipefail
+
+LUNCHBOX_HOME=$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)
+export LUNCHBOX_HOME
+for f in common config manifest system disks compose tailscale; do
+  # shellcheck source=/dev/null
+  source "$LUNCHBOX_HOME/lib/$f.sh"
+done
+# Install order: Collabora before Nextcloud (Nextcloud Office connects to it), Immich before Homepage
+# (Homepage's tile needs Immich's key).
+CORE_APPS=(collabora nextcloud immich homepage)
+for f in "${CORE_APPS[@]}"; do
+  # shellcheck source=/dev/null
+  source "$LUNCHBOX_HOME/apps/$f/app.sh"
+done
+LUNCHBOX_VERSION=$(cat "$LUNCHBOX_HOME/VERSION")
+LUNCHBOX_MANIFEST=$LUNCHBOX_VAR/manifest.json
+
+# --- install ----------------------------------------------------------------------------------------
+
+# The public keys manifests must be signed with, baked in at the first install (DESIGN.md §4).
+install_keys() {
+  local k src=() n=0
+  ensure_dir "$LUNCHBOX_ETC/keys" 0755
+  compgen -G "$LUNCHBOX_ETC/keys/*.pub" >/dev/null && return 0
+  if [[ -n ${MANIFEST_PUBKEYS:-} ]]; then read -ra src <<<"$MANIFEST_PUBKEYS"
+  else src=("$LUNCHBOX_HOME"/keys/*.pub); fi
+  for k in "${src[@]}"; do
+    [[ -f $k ]] || continue
+    # shellcheck disable=SC2094  # reads the source key, writes the box's copy
+    ensure_file "$LUNCHBOX_ETC/keys/$(basename "$k")" 0644 < "$k"
+    n=$((n + 1))
+  done
+  (( n )) || { warn "no manifest public keys (MANIFEST_PUBKEYS in box.env, or keys/ in the release)"; return 1; }
+}
+
+# The manifest this install uses. A box that's installed already keeps the one it applied (updates
+# change it, not install); a new box takes the one given, else its channel's, else the one bundled.
+install_manifest() {
+  local given=${1:-} tmp
+  if [[ -f $LUNCHBOX_MANIFEST ]]; then
+    manifest_signature_ok "$LUNCHBOX_MANIFEST" "$LUNCHBOX_MANIFEST.minisig" ||
+      { warn "the applied manifest's signature no longer verifies"; return 1; }
+    return 0
+  fi
+  tmp=$(mktemp -d)
+  if [[ -n $given ]]; then
+    if ! cp "$given" "$tmp/m.json" || ! cp "$given.minisig" "$tmp/m.json.minisig"; then rm -rf "$tmp"; return 1; fi
+  elif ! manifest_fetch "$MANIFEST_URL/$CHANNEL.json" "$tmp/m.json"; then
+    log "using the manifest bundled with this release"
+    if ! cp "$LUNCHBOX_HOME/channels/$CHANNEL.json" "$tmp/m.json" 2>/dev/null ||
+       ! cp "$LUNCHBOX_HOME/channels/$CHANNEL.json.minisig" "$tmp/m.json.minisig" 2>/dev/null; then
+      rm -rf "$tmp"; warn "no manifest for channel $CHANNEL"; return 1
+    fi
+  fi
+  if ! manifest_verify "$tmp/m.json" "$tmp/m.json.minisig" "$CHANNEL" "$(manifest_last_serial)"; then
+    rm -rf "$tmp"; return 1
+  fi
+  ensure_dir "$LUNCHBOX_VAR" 0755
+  write_atomic "$LUNCHBOX_MANIFEST.minisig" < "$tmp/m.json.minisig"
+  write_atomic "$LUNCHBOX_MANIFEST" < "$tmp/m.json"
+  rm -rf "$tmp"
+  manifest_record_serial "$(jq -r .serial "$LUNCHBOX_MANIFEST")"
+  changed "manifest serial $(jq -r .serial "$LUNCHBOX_MANIFEST") ($CHANNEL)"
+}
+
+# This release, copied to /opt/lunchbox/releases/<version>, with `lunchbox` on root's PATH.
+install_self() {
+  local dest=/opt/lunchbox/releases/$LUNCHBOX_VERSION
+  if [[ $LUNCHBOX_HOME != "$dest" ]]; then
+    if [[ ! -d $dest ]] || ! diff -rq "$LUNCHBOX_HOME/lib" "$dest/lib" >/dev/null 2>&1 ||
+       ! diff -rq "$LUNCHBOX_HOME/apps" "$dest/apps" >/dev/null 2>&1 ||
+       ! diff -q "$LUNCHBOX_HOME/bin/lunchbox" "$dest/bin/lunchbox" >/dev/null 2>&1; then
+      rm -rf "$dest.new"
+      mkdir -p "$dest.new"
+      local parts=(bin lib apps VERSION LICENSE) d
+      for d in keys channels; do [[ -d $LUNCHBOX_HOME/$d ]] && parts+=("$d"); done
+      (cd "$LUNCHBOX_HOME" && tar -cf - --exclude-vcs "${parts[@]}") | tar -xf - -C "$dest.new"
+      rm -rf "$dest"
+      mv "$dest.new" "$dest"
+      changed "Lunchbox $LUNCHBOX_VERSION copied to $dest"
+    fi
+  fi
+  [[ $(readlink /opt/lunchbox/current 2>/dev/null) == "$dest" ]] ||
+    { ln -sfn "$dest" /opt/lunchbox/current; changed "Lunchbox $LUNCHBOX_VERSION is current"; }
+  [[ $(readlink /usr/local/sbin/lunchbox 2>/dev/null) == /opt/lunchbox/current/bin/lunchbox ]] ||
+    { ln -sfn /opt/lunchbox/current/bin/lunchbox /usr/local/sbin/lunchbox; changed "lunchbox command installed"; }
+}
+
+# The address the apps are reached at: DOMAIN in box.env, else the box's name in its tailnet.
+install_domain() {
+  LB_DOMAIN=$DOMAIN
+  [[ -n $LB_DOMAIN ]] || LB_DOMAIN=$(ts_dnsname 2>/dev/null || true)
+  [[ -n $LB_DOMAIN ]] || { LB_DOMAIN=$(hostname -f); warn "no tailnet name yet; using $LB_DOMAIN until the box joins one (then run lunchbox install again)"; }
+}
+
+install_app() {
+  local app=$1 fs
+  log "$app"
+  "${app}_prepare"
+  compose_render "$app" "$("${app}_env")"
+  fs=${app}_first_start
+  if declare -F "$fs" >/dev/null && [[ ! -f $(app_dir "$app")/.lunchbox-installed ]]; then
+    "$fs"
+  fi
+  compose_up "$app"
+  compose_wait "$app" 900
+  "${app}_configure"
+  wait_for 300 "${app}_health" || { warn "$app isn't healthy"; return 1; }
+}
+
+install_record() {
+  local apps='{}' app
+  for app in "${CORE_APPS[@]}"; do
+    apps=$(jq -c --arg a "$app" --arg v "$(manifest_app "$app" version)" '.[$a] = {version: $v}' <<<"$apps")
+  done
+  ensure_file "$LUNCHBOX_VAR/installed.json" 0644 < <(
+    jq -n --arg l "$LUNCHBOX_VERSION" --argjson apps "$apps" '{lunchbox: $l, apps: $apps}')
+}
+
+cmd_install() {
+  local given=
+  while (( $# )); do
+    case $1 in
+      --manifest) given=$2; shift 2 ;;
+      *) die "install: unknown option $1" ;;
+    esac
+  done
+  system_preflight || exit 1
+  config_load || exit 1
+  log "Lunchbox $LUNCHBOX_VERSION: installing (channel $CHANNEL)"
+  system_packages
+  system_tuning
+  system_updates
+  [[ $TAILSCALE == off ]] || system_tailscale_package
+  disks_state
+  disks_data
+  system_slice
+  system_docker
+  install_keys
+  install_manifest "$given"
+  install_self
+  if [[ $TAILSCALE != off ]]; then ts_join; fi
+  install_domain
+  local app
+  for app in "${CORE_APPS[@]}"; do install_app "$app"; done
+  if [[ $TAILSCALE != off ]]; then ts_serve; fi
+  install_record
+  if (( LUNCHBOX_CHANGES == 0 )); then
+    log "nothing to do: the box is already set up"
+  else
+    log "done ($LUNCHBOX_CHANGES changes). Fingerprint: $(fingerprint)"
+  fi
+}
+
+# --- status -----------------------------------------------------------------------------------------
+
+# Everything that should be identical on every box with the same manifest and extras: the Lunchbox
+# release, the manifest, each app's compose file and settings (per-box values masked), and the images
+# actually running. Hardware-specific overrides (Quick Sync) are left out.
+fingerprint() {
+  local app
+  {
+    echo "lunchbox $LUNCHBOX_VERSION"
+    sha256sum < "$LUNCHBOX_MANIFEST"
+    for app in "${CORE_APPS[@]}"; do
+      echo "== $app"
+      cat "$(app_dir "$app")/compose.yml"
+      sed -E 's/^(DOMAIN|TZ|[A-Z_]*(PASSWORD|SECRET|KEY|TOKEN)[A-Z_]*)=.*/\1=<per box>/' "$(app_dir "$app")/.env"
+    done
+    docker ps -q --filter label=lunchbox.app | xargs -r docker inspect -f '{{.Name}} {{.Config.Image}} {{.Image}}' | sort
+  } | sha256sum | cut -c1-16
+}
+
+cmd_health() {
+  local app bad=0
+  config_load >/dev/null 2>&1 || true
+  for app in "${CORE_APPS[@]}"; do
+    if compose_healthy "$app" && "${app}_health" >/dev/null 2>&1; then echo "$app ok"
+    else echo "$app FAILING"; bad=1; fi
+  done
+  return $bad
+}
+
+cmd_status() {
+  if [[ ${1:-} == --fingerprint ]]; then fingerprint; return; fi
+  config_load >/dev/null 2>&1 || true
+  echo "Lunchbox $LUNCHBOX_VERSION, channel ${CHANNEL:-?}, manifest serial $(manifest_last_serial)"
+  jq -r '.apps | to_entries[] | "  \(.key) \(.value.version)"' "$LUNCHBOX_VAR/installed.json" 2>/dev/null || true
+  cmd_health || true
+}
+
+case ${1:-} in
+  install) shift; with_lock cmd_install "$@" ;;
+  status)  shift; cmd_status "$@" ;;
+  health)  cmd_health ;;
+  version) echo "$LUNCHBOX_VERSION" ;;
+  *) sed -n '3,7s/^# \{0,1\}//p' "$0"; exit 2 ;;
+esac

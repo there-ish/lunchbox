@@ -175,6 +175,17 @@ expect_reject() { # <reason>
   expect_reject bad-field
 }
 
+@test "a Nextcloud app without a checksum, or not over https" {
+  manifest 'del(.apps.nextcloud.nc_apps.calendar.sha256)'
+  expect_reject bad-field
+  manifest '.apps.nextcloud.nc_apps.calendar.url = "http://example.invalid/c.tar.gz"'
+  expect_reject bad-field
+  manifest '.apps.nextcloud.nc_apps.calendar = "6.1.2"'
+  expect_reject bad-field
+  manifest '.apps.nextcloud.nc_apps["../x"] = .apps.nextcloud.nc_apps.calendar'
+  expect_reject bad-field
+}
+
 @test "a manifest_url not over https" {
   manifest '.manifest_url = "http://example.invalid/stable.json"'
   expect_reject bad-field

@@ -19,7 +19,10 @@
         "postgres": "ghcr.io/immich-app/postgres:14-vectorchord0.4.3@sha256:0000000000000000000000000000000000000000000000000000000000000002",
         "redis": "docker.io/valkey/valkey:8-bookworm@sha256:0000000000000000000000000000000000000000000000000000000000000003"
       },
-      "upgrade_from": ["v2.5.*", "v2.6.*"],
+      "upgrade_from": [
+        "v2.5.*",
+        "v2.6.*"
+      ],
       "migrate_timeout_min": 45
     },
     "nextcloud": {
@@ -30,14 +33,33 @@
         "app": "docker.io/library/nextcloud:33.0.6-apache@sha256:0000000000000000000000000000000000000000000000000000000000000004",
         "db": "docker.io/library/mariadb:11.4.9@sha256:0000000000000000000000000000000000000000000000000000000000000005"
       },
-      "upgrade_from": ["32.*", "33.*"],
-      "nc_apps": { "calendar": "6.1.2", "contacts": "8.1.1" }
+      "upgrade_from": [
+        "32.*",
+        "33.*"
+      ],
+      "nc_apps": {
+        "calendar": {
+          "version": "6.1.2",
+          "url": "https://example.invalid/calendar-v6.1.2.tar.gz",
+          "sha256": "5152790e278eb89039f8bfaa354b944ec1b44c5d3fc144edc5720c3edc045c73"
+        },
+        "contacts": {
+          "version": "8.1.1",
+          "url": "https://example.invalid/contacts-v8.1.1.tar.gz",
+          "sha256": "aa5af4084f3746bb29a29fd6ccc017a7dd49ca3b79dbeb2ec8fdbcd1ca3c50ce"
+        }
+      }
     },
     "memos": {
       "version": "0.25.3",
       "template": "memos/v0.25",
-      "images": { "memos": "docker.io/neosmemo/memos:0.25.3@sha256:0000000000000000000000000000000000000000000000000000000000000006" },
-      "upgrade_from": ["0.24.*", "0.25.*"]
+      "images": {
+        "memos": "docker.io/neosmemo/memos:0.25.3@sha256:0000000000000000000000000000000000000000000000000000000000000006"
+      },
+      "upgrade_from": [
+        "0.24.*",
+        "0.25.*"
+      ]
     }
   }
 }

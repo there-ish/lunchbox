@@ -1,0 +1,90 @@
+# Lunchbox template nextcloud/v35: Nextcloud 35 with MariaDB, Redis and a cron container, as in the
+# guides (Build 10.2). Port bound to 127.0.0.1 (tailscale serve on 443). Values come from .env.
+name: nextcloud
+
+x-lunchbox: &lunchbox
+  cgroup_parent: lunchbox.slice
+  oom_score_adj: -500
+  restart: unless-stopped
+  labels:
+    lunchbox.app: nextcloud
+
+x-nextcloud-env: &ncenv
+  MYSQL_HOST: db
+  MYSQL_DATABASE: nextcloud
+  MYSQL_USER: nextcloud
+  MYSQL_PASSWORD: ${MYSQL_PASSWORD}
+  REDIS_HOST: redis
+  NEXTCLOUD_ADMIN_USER: ${NC_ADMIN_USER}
+  NEXTCLOUD_ADMIN_PASSWORD: ${NC_ADMIN_PASSWORD}
+  NEXTCLOUD_TRUSTED_DOMAINS: ${DOMAIN} nextcloud 127.0.0.1
+  TRUSTED_PROXIES: 172.16.0.0/12
+  OVERWRITEPROTOCOL: https
+  OVERWRITECLIURL: https://${DOMAIN}
+  PHP_UPLOAD_LIMIT: 16G
+  PHP_MEMORY_LIMIT: 1G
+  TZ: ${TZ}
+
+services:
+  db:
+    <<: *lunchbox
+    image: ${IMG_DB}
+    container_name: nextcloud-db
+    command: --transaction-isolation=READ-COMMITTED --log-bin=binlog --binlog-format=ROW
+    volumes:
+      - ./db:/var/lib/mysql
+    environment:
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD}
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD}
+      MYSQL_DATABASE: nextcloud
+      MYSQL_USER: nextcloud
+    healthcheck:
+      test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+
+  redis:
+    <<: *lunchbox
+    image: ${IMG_REDIS}
+    container_name: nextcloud-redis
+
+  app:
+    <<: *lunchbox
+    image: ${IMG_APP}
+    container_name: nextcloud
+    ports:
+      - "127.0.0.1:8080:80"
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_started
+    volumes:
+      - ./html:/var/www/html
+      - ${DATA_DIR}/files:/var/www/html/data
+      - ./hsts.conf:/etc/apache2/conf-enabled/hsts.conf:ro
+    environment: *ncenv
+    networks:
+      default:
+      lunchbox:
+        aliases: [nextcloud]
+
+  cron:
+    <<: *lunchbox
+    image: ${IMG_APP}
+    container_name: nextcloud-cron
+    entrypoint: /cron.sh
+    depends_on:
+      - app
+    volumes:
+      - ./html:/var/www/html
+      - ${DATA_DIR}/files:/var/www/html/data
+    environment: *ncenv
+    networks:
+      - default
+      - lunchbox
+
+networks:
+  lunchbox:
+    external: true

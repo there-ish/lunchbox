@@ -1,0 +1,29 @@
+# Lunchbox template collabora/v26: Collabora Online (CODE) for Nextcloud Office, as in the guides
+# (Build 10.4). Port bound to 127.0.0.1 (tailscale serve on 9443). Values come from .env.
+name: collabora
+
+services:
+  collabora:
+    image: ${IMG_CODE}
+    container_name: collabora
+    cgroup_parent: lunchbox.slice
+    oom_score_adj: -500
+    restart: unless-stopped
+    labels:
+      lunchbox.app: collabora
+    ports:
+      - "127.0.0.1:9980:9980"
+    environment:
+      aliasgroup1: https://${DOMAIN}:443,http://nextcloud:80
+      extra_params: --o:ssl.enable=false --o:ssl.termination=true --o:server_name=${DOMAIN}:9443
+      username: admin
+      password: ${COLLABORA_ADMIN_PASSWORD}
+      dictionaries: ${DICTIONARIES}
+    cap_add:
+      - MKNOD
+    networks:
+      - lunchbox
+
+networks:
+  lunchbox:
+    external: true

@@ -1,0 +1,6 @@
+# Added to Immich's compose files when the box has an Intel iGPU (/dev/dri/renderD128): Quick Sync
+# video transcoding, as in Immich's hwaccel.transcoding.yml.
+services:
+  immich-server:
+    devices:
+      - /dev/dri:/dev/dri

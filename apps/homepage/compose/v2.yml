@@ -1,0 +1,28 @@
+# Lunchbox template homepage/v2: the family's start page, as in the guides (Build 11). Unlike the guides
+# it isn't on the host network: it's bound to 127.0.0.1 (tailscale serve on 8000) and reaches the apps
+# by name on the lunchbox network. Values come from .env; its keys are read-only.
+name: homepage
+
+services:
+  homepage:
+    image: ${IMG_HOMEPAGE}
+    container_name: homepage
+    cgroup_parent: lunchbox.slice
+    oom_score_adj: -500
+    restart: unless-stopped
+    labels:
+      lunchbox.app: homepage
+    ports:
+      - "127.0.0.1:3000:3000"
+    env_file: .env
+    environment:
+      HOMEPAGE_ALLOWED_HOSTS: ${DOMAIN}:8000,127.0.0.1:3000
+    volumes:
+      - ./config:/app/config
+      - ${DATA_DIR}:/mnt/data:ro
+    networks:
+      - lunchbox
+
+networks:
+  lunchbox:
+    external: true

@@ -1,0 +1,144 @@
+# shellcheck shell=bash
+# Lunchbox app: Nextcloud (files, calendars, contacts), with MariaDB, Redis and a cron container.
+# Set up as in the guides (Build 10), by occ instead of by hand. Sourced by bin/lunchbox.
+
+NC_ADMIN=support
+
+occ() { docker exec -u www-data nextcloud php occ --no-interaction "$@"; }
+
+nextcloud_env() {
+  cat <<EOF
+IMG_APP=$(manifest_image nextcloud app)
+IMG_DB=$(manifest_image nextcloud db)
+IMG_REDIS=$(manifest_image nextcloud redis)
+MYSQL_ROOT_PASSWORD=$(secret nextcloud-db-root)
+MYSQL_PASSWORD=$(secret nextcloud-db)
+NC_ADMIN_USER=$NC_ADMIN
+NC_ADMIN_PASSWORD=
+DOMAIN=$LB_DOMAIN
+DATA_DIR=$LUNCHBOX_DATA
+TZ=$TZ
+EOF
+}
+
+nextcloud_prepare() {
+  local dir
+  dir=$(app_dir nextcloud)
+  disks_nocow "$dir/db"
+  ensure_dir "$dir/html" 0755
+  ensure_file "$dir/hsts.conf" 0644 <<'EOF'
+<IfModule mod_headers.c>
+  Header always set Strict-Transport-Security "max-age=15552000"
+</IfModule>
+EOF
+}
+
+nextcloud_installed() {
+  occ status --output=json 2>/dev/null | jq -e '.installed == true' >/dev/null
+}
+
+# First start: Nextcloud installs itself from the environment. The admin password is passed only to
+# that first start, never written down, and then the containers are started again without it
+# (DESIGN.md §3: nobody keeps the admin passwords).
+nextcloud_first_start() {
+  local dir
+  dir=$(app_dir nextcloud)
+  [[ -f $dir/.lunchbox-installed ]] && return 0
+  log "nextcloud: first start (installing; this takes a few minutes)"
+  NC_ADMIN_PASSWORD=$(random_secret 40) compose_up nextcloud || return 1
+  wait_for 900 nextcloud_installed || { warn "nextcloud didn't finish installing"; return 1; }
+  compose_up nextcloud || return 1
+  occ db:add-missing-indices >/dev/null
+  occ maintenance:repair --include-expensive >/dev/null
+  touch "$dir/.lunchbox-installed"
+  changed "nextcloud: installed"
+}
+
+# _occ_set <key> <value> [type]: config:system:set, only if the value differs.
+_occ_set() {
+  local key=$1 val=$2 type=${3:-string} have
+  have=$(occ config:system:get "$key" 2>/dev/null || true)
+  [[ $have == "$val" ]] && return 0
+  occ config:system:set "$key" --value="$val" --type="$type" >/dev/null && changed "nextcloud: $key = $val"
+}
+_occ_app_set() {
+  local app=$1 key=$2 val=$3 have
+  have=$(occ config:app:get "$app" "$key" 2>/dev/null || true)
+  [[ $have == "$val" ]] && return 0
+  occ config:app:set "$app" "$key" --value="$val" >/dev/null && changed "nextcloud: $app $key"
+}
+
+# Nextcloud's own apps, at the versions and checksums the manifest pins (the app store is turned off).
+nextcloud_apps() {
+  local id version url sha have tmp dir
+  dir=$(app_dir nextcloud)/html/custom_apps
+  have=$(occ app:list --output=json)
+  for id in $(jq -r '.apps.nextcloud.nc_apps // {} | keys[]' "$LUNCHBOX_MANIFEST"); do
+    version=$(jq -r --arg i "$id" '.apps.nextcloud.nc_apps[$i].version' "$LUNCHBOX_MANIFEST")
+    if [[ $(jq -r --arg i "$id" '.enabled[$i] // empty' <<<"$have") == "$version" ]]; then continue; fi
+    url=$(jq -r --arg i "$id" '.apps.nextcloud.nc_apps[$i].url' "$LUNCHBOX_MANIFEST")
+    sha=$(jq -r --arg i "$id" '.apps.nextcloud.nc_apps[$i].sha256' "$LUNCHBOX_MANIFEST")
+    tmp=$(mktemp -d)
+    curl -fsSL --proto '=https' -o "$tmp/app.tar.gz" "$url" || { rm -rf "$tmp"; warn "couldn't download $id"; return 1; }
+    [[ $(sha256sum "$tmp/app.tar.gz" | cut -d' ' -f1) == "$sha" ]] ||
+      { rm -rf "$tmp"; warn "$id: the download doesn't match the manifest's checksum"; return 1; }
+    tar -xzf "$tmp/app.tar.gz" -C "$tmp"
+    [[ -d $tmp/$id ]] || { rm -rf "$tmp"; warn "$id: unexpected archive layout"; return 1; }
+    rm -rf "${dir:?}/$id"
+    mv "$tmp/$id" "$dir/$id"
+    chown -R 33:33 "$dir/$id"
+    rm -rf "$tmp"
+    if jq -e --arg i "$id" '(.enabled[$i] // .disabled[$i]) != null' <<<"$have" >/dev/null; then
+      occ upgrade >/dev/null
+    fi
+    occ app:enable "$id" >/dev/null || { warn "couldn't enable $id"; return 1; }
+    changed "nextcloud: $id $version"
+  done
+}
+
+# Settings from the guides (Build 10.3, 10.5, 11.1), applied on every run so a changed domain (at
+# handover) follows through.
+nextcloud_configure() {
+  local hour
+  occ config:system:get trusted_domains 0 2>/dev/null | grep -qxF "$LB_DOMAIN" ||
+    { occ config:system:set trusted_domains 0 --value="$LB_DOMAIN" >/dev/null; changed "nextcloud: domain $LB_DOMAIN"; }
+  occ config:system:get trusted_domains 1 2>/dev/null | grep -qx nextcloud ||
+    { occ config:system:set trusted_domains 1 --value=nextcloud >/dev/null; changed "nextcloud: trusted nextcloud"; }
+  occ config:system:get trusted_domains 2 2>/dev/null | grep -qx 127.0.0.1 ||
+    { occ config:system:set trusted_domains 2 --value=127.0.0.1 >/dev/null; changed "nextcloud: trusted 127.0.0.1"; }
+  _occ_set overwrite.cli.url "https://$LB_DOMAIN"
+  _occ_set overwriteprotocol https
+  _occ_set overwritecondaddr '^100\.'
+  _occ_set skeletondirectory ''
+  _occ_set templatedirectory ''
+  _occ_set serverid 1 integer
+  _occ_set appstoreenabled false boolean
+  [[ -z $PHONE_REGION ]] || _occ_set default_phone_region "$PHONE_REGION"
+  # The maintenance window starts at 02:00 local time; Nextcloud wants it as a UTC hour.
+  hour=$(TZ=UTC date -d "$(TZ=$TZ date +%F) 02:00 $(TZ=$TZ date +%z)" +%-H)
+  _occ_set maintenance_window_start "$hour" integer
+  [[ $(occ config:app:get core backgroundjobs_mode 2>/dev/null) == cron ]] ||
+    { occ background:cron >/dev/null; changed "nextcloud: background jobs by cron"; }
+  if occ app:list --output=json | jq -e '.enabled.app_api' >/dev/null; then
+    occ app:disable app_api >/dev/null && changed "nextcloud: app_api off"
+  fi
+
+  nextcloud_apps || return 1
+
+  # Nextcloud Office: Collabora inside the box, its public address on the tailnet.
+  _occ_app_set richdocuments wopi_url http://collabora:9980
+  _occ_app_set richdocuments public_wopi_url "https://$LB_DOMAIN:9443"
+  _occ_app_set richdocuments wopi_callback_url http://nextcloud
+  _occ_app_set richdocuments disable_certificate_verification yes
+
+  # A read-only token for Homepage's tile.
+  _occ_app_set serverinfo token "$(secret nextcloud-serverinfo)"
+}
+
+nextcloud_health() {
+  local want
+  want=$(manifest_app nextcloud version) || return 1
+  occ status --output=json 2>/dev/null | jq -e --arg v "$want" \
+    '.installed and (.maintenance | not) and (.needsDbUpgrade | not) and .versionstring == $v' >/dev/null &&
+  curl -fsS -m 10 -o /dev/null -H 'Host: 127.0.0.1' http://127.0.0.1:8080/status.php
+}

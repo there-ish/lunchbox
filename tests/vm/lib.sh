@@ -1,0 +1,93 @@
+# shellcheck shell=bash
+# VM helpers for the VM tests (DESIGN.md §10): throwaway Debian 13 VMs with plain QEMU/KVM, run as the
+# current user, each with three disks like a box: root (vda), "SSD" state (vdb), "HDD" data (vdc).
+# Every VM is removed by vm_down, which run.sh calls from a trap whether the tests pass or fail.
+
+: "${LB_TEST_WORK:=$HOME/.cache/lunchbox-test}"
+LB_TEST_IMAGE_URL=https://cloud.debian.org/images/cloud/trixie/latest/debian-13-generic-amd64.qcow2
+LB_TEST_IMAGE=$LB_TEST_WORK/images/debian-13-generic-amd64.qcow2
+LB_TEST_KEY=$LB_TEST_WORK/key/id_ed25519
+
+vm_prepare() {
+  mkdir -p "$LB_TEST_WORK/images" "$LB_TEST_WORK/key"
+  [[ -f $LB_TEST_IMAGE ]] || curl -fsSL -o "$LB_TEST_IMAGE" "$LB_TEST_IMAGE_URL"
+  [[ -f $LB_TEST_KEY ]] || ssh-keygen -q -t ed25519 -N '' -f "$LB_TEST_KEY"
+}
+
+_vm_dir()  { echo "$LB_TEST_WORK/vms/$1"; }
+_vm_port() { cat "$(_vm_dir "$1")/port"; }
+
+vm_ssh() { # <name> <command…>
+  local name=$1
+  shift
+  ssh -q -i "$LB_TEST_KEY" -p "$(_vm_port "$name")" -o StrictHostKeyChecking=no \
+      -o UserKnownHostsFile=/dev/null -o ConnectTimeout=5 -o ServerAliveInterval=30 test@127.0.0.1 "$@"
+}
+
+vm_copy() { # <name> <local file> <remote path>
+  scp -q -i "$LB_TEST_KEY" -P "$(_vm_port "$1")" -o StrictHostKeyChecking=no \
+      -o UserKnownHostsFile=/dev/null "$2" "test@127.0.0.1:$3"
+}
+
+vm_wait_ssh() { # <name> <seconds>
+  local i
+  for ((i = 0; i < $2; i += 3)); do
+    vm_ssh "$1" true 2>/dev/null && return 0
+    sleep 3
+  done
+  echo "VM $1: no SSH after $2 s; console log: $(_vm_dir "$1")/console.log" >&2
+  return 1
+}
+
+# vm_up <name> <ssh port>: a fresh VM, booted and reachable over SSH.
+vm_up() {
+  local name=$1 port=$2 dir
+  dir=$(_vm_dir "$name")
+  rm -rf "$dir"
+  mkdir -p "$dir"
+  echo "$port" > "$dir/port"
+  qemu-img create -q -f qcow2 -b "$LB_TEST_IMAGE" -F qcow2 "$dir/root.qcow2" 40G
+  qemu-img create -q -f qcow2 "$dir/state.qcow2" 20G
+  qemu-img create -q -f qcow2 "$dir/data.qcow2" 30G
+  cat > "$dir/user-data" <<EOF
+#cloud-config
+hostname: $name
+users:
+  - name: test
+    sudo: ALL=(ALL) NOPASSWD:ALL
+    shell: /bin/bash
+    ssh_authorized_keys: ["$(cat "$LB_TEST_KEY.pub")"]
+EOF
+  printf 'instance-id: %s\nlocal-hostname: %s\n' "$name" "$name" > "$dir/meta-data"
+  genisoimage -quiet -output "$dir/seed.iso" -volid cidata -joliet -rock "$dir/user-data" "$dir/meta-data"
+  qemu-system-x86_64 -enable-kvm -cpu host -smp 4 -m "${LB_TEST_MEM:-7168}" -name "$name" \
+    -drive file="$dir/root.qcow2",if=virtio -drive file="$dir/state.qcow2",if=virtio \
+    -drive file="$dir/data.qcow2",if=virtio -drive file="$dir/seed.iso",if=virtio,media=cdrom \
+    -nic user,model=virtio-net-pci,hostfwd=tcp:127.0.0.1:"$port"-:22 \
+    -display none -daemonize -pidfile "$dir/qemu.pid" -serial file:"$dir/console.log"
+  vm_wait_ssh "$name" 360 && vm_ssh "$name" 'sudo cloud-init status --wait >/dev/null'
+}
+
+# vm_reboot <name>: reboots and waits for SSH again.
+vm_reboot() {
+  vm_ssh "$1" 'sudo systemctl reboot' || true
+  sleep 15
+  vm_wait_ssh "$1" 360
+}
+
+# vm_down <name>: stops the VM and deletes its disks.
+vm_down() {
+  local dir pid
+  dir=$(_vm_dir "$1")
+  [[ -d $dir ]] || return 0
+  if [[ -f $dir/qemu.pid ]]; then
+    pid=$(cat "$dir/qemu.pid")
+    kill "$pid" 2>/dev/null || true
+    for _ in $(seq 20); do kill -0 "$pid" 2>/dev/null || break; sleep 1; done
+    kill -9 "$pid" 2>/dev/null || true
+  fi
+  rm -rf "$dir"
+}
+
+# vm_leftovers: names of any test VMs still running.
+vm_leftovers() { pgrep -af 'qemu-system-x86_64.*-name lunchbox-test-' || true; }
