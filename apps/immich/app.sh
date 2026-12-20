@@ -4,12 +4,26 @@
 
 IMMICH_API=http://127.0.0.1:2283/api
 
+# The Postgres image: the manifest's, unless the database on disk is an older major version and the
+# manifest names a "postgres-upgrade" image that converts it in place (Immich v4's pg14 → pg19 path).
+# Once converted, the next render goes back to the plain image, so every box ends up the same.
+immich_pg_image() {
+  local img up want pg
+  img=$(manifest_image immich postgres) || return 1
+  up=$(manifest_image immich postgres-upgrade 2>/dev/null) || { echo "$img"; return; }
+  # Immich's Postgres 19 images keep the cluster in postgres/19/; older ones in postgres/ itself. The
+  # upgrade image converts the old layout into postgres/19/ and keeps the old one as postgres/14.bak/.
+  pg=$(app_dir immich)/postgres
+  want=$(sed -nE 's|.*/postgres:([0-9]+)-.*|\1|p' <<<"$img")
+  if [[ -n $want && ! -f $pg/$want/PG_VERSION && -f $pg/PG_VERSION ]]; then echo "$up"; else echo "$img"; fi
+}
+
 immich_env() {
   cat <<EOF
 IMG_SERVER=$(manifest_image immich server)
 IMG_ML=$(manifest_image immich ml)
 IMG_REDIS=$(manifest_image immich redis)
-IMG_POSTGRES=$(manifest_image immich postgres)
+IMG_POSTGRES=$(immich_pg_image)
 UPLOAD_LOCATION=$LUNCHBOX_DATA/photos
 DB_DATA_LOCATION=./postgres
 TZ=$TZ
@@ -82,4 +96,41 @@ immich_health() {
   immich_ping || return 1
   have=$(curl -fsS -m 5 "$IMMICH_API/server/version" | jq -r '"v\(.major).\(.minor).\(.patch)"')
   [[ $have == "$want" ]]
+}
+
+# --- updates (DESIGN.md §5 "Immich, carefully") -----------------------------------------------------
+
+immich_dump() { # <dir>
+  local dir=$1
+  compose immich stop immich-server immich-machine-learning >/dev/null 2>&1
+  docker exec immich_postgres pg_dumpall -U postgres --clean --if-exists | gzip > "$dir/immich.sql.gz.tmp" &&
+    [[ $(gzip -dc "$dir/immich.sql.gz.tmp" | head -c 100 | wc -c) -gt 0 ]] &&
+    mv "$dir/immich.sql.gz.tmp" "$dir/immich.sql.gz"
+}
+
+# Immich migrates its database when the server starts; with a big library that takes a while. A
+# migration error in the server's log fails the update at once instead of waiting out the time limit.
+# If the database was converted by the upgrade image, switch to the plain one.
+immich_migrate() {
+  local limit start=$SECONDS m
+  m=$(app_manifest immich)
+  limit=$(( $(jq -r '.apps.immich.migrate_timeout_min // 30' "$m") * 60 ))
+  until immich_ping; do
+    if docker logs --since 10m immich_server 2>&1 | grep -qiE 'migration(s)? failed|error running migration'; then
+      warn "immich: a database migration failed"; return 1
+    fi
+    (( SECONDS - start < limit )) || { warn "immich didn't come up within $((limit / 60)) min"; return 1; }
+    sleep 5
+  done
+  if [[ $(grep '^IMG_POSTGRES=' "$(app_dir immich)/.env" | cut -d= -f2-) != "$(immich_pg_image)" ]]; then
+    log "immich: database converted; switching to the plain Postgres image"
+    compose_render immich "$(immich_env)" && compose_up immich && compose_wait immich 600 &&
+      wait_for 600 immich_ping || return 1
+  fi
+}
+
+# Photos and videos Immich knows about; mustn't go down across an update.
+immich_count() {
+  curl -fsS -m 30 -H "x-api-key: $(cat "$LUNCHBOX_ETC/secrets/immich-api-key")" "$IMMICH_API/server/statistics" |
+    jq -er '.photos + .videos'
 }

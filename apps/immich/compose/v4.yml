@@ -1,0 +1,75 @@
+# Lunchbox template immich/v4: Immich v4.x, from Immich's own docker-compose.yml for v4.0.0 (adds the
+# /cache mount; the ML models are v2 by default now). For Postgres, see immich_pg_image in app.sh.
+# Changes from upstream: images pinned by digest from the manifest; port bound to 127.0.0.1 (reached
+# through tailscale serve on 8443); every container in lunchbox.slice and protected from the OOM killer;
+# Lunchbox labels; the database marked as on an SSD. Values come from .env, which Lunchbox writes.
+name: immich
+
+x-lunchbox: &lunchbox
+  cgroup_parent: lunchbox.slice
+  oom_score_adj: -500
+  restart: always
+  labels:
+    lunchbox.app: immich
+
+services:
+  immich-server:
+    <<: *lunchbox
+    container_name: immich_server
+    image: ${IMG_SERVER}
+    volumes:
+      - ${UPLOAD_LOCATION}:/data
+      - ./cache:/cache
+      - /etc/localtime:/etc/localtime:ro
+    env_file:
+      - .env
+    ports:
+      - "127.0.0.1:2283:2283"
+    networks:
+      - default
+      - lunchbox
+    depends_on:
+      - redis
+      - database
+    healthcheck:
+      disable: false
+
+  immich-machine-learning:
+    <<: *lunchbox
+    container_name: immich_machine_learning
+    image: ${IMG_ML}
+    volumes:
+      - model-cache:/cache
+    env_file:
+      - .env
+    healthcheck:
+      disable: false
+
+  redis:
+    <<: *lunchbox
+    container_name: immich_redis
+    image: ${IMG_REDIS}
+    healthcheck:
+      test: redis-cli ping | grep -q PONG || exit 1
+
+  database:
+    <<: *lunchbox
+    container_name: immich_postgres
+    image: ${IMG_POSTGRES}
+    environment:
+      POSTGRES_PASSWORD: ${DB_PASSWORD}
+      POSTGRES_USER: ${DB_USERNAME}
+      POSTGRES_DB: ${DB_DATABASE_NAME}
+      POSTGRES_INITDB_ARGS: "--data-checksums"
+    volumes:
+      - ${DB_DATA_LOCATION}:/var/lib/postgresql/data
+    shm_size: 128mb
+    healthcheck:
+      disable: false
+
+volumes:
+  model-cache:
+
+networks:
+  lunchbox:
+    external: true

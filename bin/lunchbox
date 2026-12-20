@@ -2,6 +2,10 @@
 # Lunchbox: turns a Debian 13 PC into a Family Cloud box and keeps it that way. See DESIGN.md.
 #
 #   lunchbox install [--manifest <file>]   set the box up, or check it's still set up (safe to re-run)
+#   lunchbox update [--manifest <file>] [--now]
+#                                          apply the channel's manifest if it's newer (--now: don't wait
+#                                          out the stable channel's spread)
+#   lunchbox recover                       roll back an interrupted update (run at boot)
 #   lunchbox status [--fingerprint]        versions and health; --fingerprint prints what every box shares
 #   lunchbox health                        exits 0 if every app is healthy
 #   lunchbox version
@@ -9,7 +13,7 @@ set -euo pipefail
 
 LUNCHBOX_HOME=$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)
 export LUNCHBOX_HOME
-for f in common config manifest system disks compose tailscale; do
+for f in common config manifest system disks compose tailscale journal snapshot update; do
   # shellcheck source=/dev/null
   source "$LUNCHBOX_HOME/lib/$f.sh"
 done
@@ -66,6 +70,7 @@ install_manifest() {
   ensure_dir "$LUNCHBOX_VAR" 0755
   write_atomic "$LUNCHBOX_MANIFEST.minisig" < "$tmp/m.json.minisig"
   write_atomic "$LUNCHBOX_MANIFEST" < "$tmp/m.json"
+  manifest_keep "$tmp/m.json" "$tmp/m.json.minisig" >/dev/null
   rm -rf "$tmp"
   manifest_record_serial "$(jq -r .serial "$LUNCHBOX_MANIFEST")"
   changed "manifest serial $(jq -r .serial "$LUNCHBOX_MANIFEST") ($CHANNEL)"
@@ -77,10 +82,11 @@ install_self() {
   if [[ $LUNCHBOX_HOME != "$dest" ]]; then
     if [[ ! -d $dest ]] || ! diff -rq "$LUNCHBOX_HOME/lib" "$dest/lib" >/dev/null 2>&1 ||
        ! diff -rq "$LUNCHBOX_HOME/apps" "$dest/apps" >/dev/null 2>&1 ||
+       ! diff -rq "$LUNCHBOX_HOME/system" "$dest/system" >/dev/null 2>&1 ||
        ! diff -q "$LUNCHBOX_HOME/bin/lunchbox" "$dest/bin/lunchbox" >/dev/null 2>&1; then
       rm -rf "$dest.new"
       mkdir -p "$dest.new"
-      local parts=(bin lib apps VERSION LICENSE) d
+      local parts=(bin lib apps system VERSION LICENSE) d
       for d in keys channels; do [[ -d $LUNCHBOX_HOME/$d ]] && parts+=("$d"); done
       (cd "$LUNCHBOX_HOME" && tar -cf - --exclude-vcs "${parts[@]}") | tar -xf - -C "$dest.new"
       rm -rf "$dest"
@@ -104,6 +110,7 @@ install_domain() {
 install_app() {
   local app=$1 fs
   log "$app"
+  snapshot_ensure_subvolume "$app"
   "${app}_prepare"
   compose_render "$app" "$("${app}_env")"
   fs=${app}_first_start
@@ -116,13 +123,20 @@ install_app() {
   wait_for 300 "${app}_health" || { warn "$app isn't healthy"; return 1; }
 }
 
+# installed.json: the Lunchbox release, the applied manifest's serial, and each app's version and the
+# serial of the manifest it runs (they differ only after an update that rolled one app back).
 install_record() {
-  local apps='{}' app
+  local f=$LUNCHBOX_VAR/installed.json cur='{}' serial app
+  [[ -f $f ]] && cur=$(cat "$f")
+  serial=$(jq -r .serial "$LUNCHBOX_MANIFEST")
+  cur=$(jq --arg l "$LUNCHBOX_VERSION" --argjson s "$serial" \
+          '.lunchbox = $l | .serial = (.serial // $s) | .apps = (.apps // {})' <<<"$cur")
   for app in "${CORE_APPS[@]}"; do
-    apps=$(jq -c --arg a "$app" --arg v "$(manifest_app "$app" version)" '.[$a] = {version: $v}' <<<"$apps")
+    jq -e --arg a "$app" '.apps[$a]' <<<"$cur" >/dev/null && continue
+    cur=$(jq --arg a "$app" --arg v "$(manifest_app "$app" version)" --argjson s "$serial" \
+            '.apps[$a] = {version: $v, serial: $s}' <<<"$cur")
   done
-  ensure_file "$LUNCHBOX_VAR/installed.json" 0644 < <(
-    jq -n --arg l "$LUNCHBOX_VERSION" --argjson apps "$apps" '{lunchbox: $l, apps: $apps}')
+  ensure_file "$f" 0644 < <(jq . <<<"$cur")
 }
 
 cmd_install() {
@@ -136,8 +150,10 @@ cmd_install() {
   system_preflight || exit 1
   config_load || exit 1
   log "Lunchbox $LUNCHBOX_VERSION: installing (channel $CHANNEL)"
+  [[ ! -f $(journal_file) ]] || update_recover
   system_packages
   system_tuning
+  system_timezone
   system_updates
   [[ $TAILSCALE == off ]] || system_tailscale_package
   disks_state
@@ -153,11 +169,76 @@ cmd_install() {
   for app in "${CORE_APPS[@]}"; do install_app "$app"; done
   if [[ $TAILSCALE != off ]]; then ts_serve; fi
   install_record
+  system_units
   if (( LUNCHBOX_CHANGES == 0 )); then
     log "nothing to do: the box is already set up"
   else
     log "done ($LUNCHBOX_CHANGES changes). Fingerprint: $(fingerprint)"
   fi
+}
+
+# --- update -----------------------------------------------------------------------------------------
+
+# update_self <manifest> <args…>: if the manifest pins a different Lunchbox release, download it,
+# check its sha256 against the signed manifest, unpack it next to this one, make it current, and hand the
+# update over to it (DESIGN.md §5 "Lunchbox updating itself"). Returns if no switch is needed.
+update_self() {
+  local m=$1 want dest tmp
+  shift
+  want=$(jq -r '.lunchbox.version // empty' "$m")
+  [[ -z $want || $want == "$LUNCHBOX_VERSION" ]] && return 0
+  [[ ${LUNCHBOX_SELF_UPDATED:-} != "$want" ]] || { warn "the new release didn't take over"; return 1; }
+  dest=/opt/lunchbox/releases/$want
+  if [[ ! -x $dest/bin/lunchbox ]]; then
+    tmp=$(mktemp -d)
+    if ! { curl -fsSL --proto '=https' --max-time 600 -o "$tmp/release.tar.gz" "$(jq -r .lunchbox.url "$m")" &&
+           manifest_release_ok "$m" "$tmp/release.tar.gz" &&
+           mkdir -p "$tmp/x" && tar -xzf "$tmp/release.tar.gz" -C "$tmp/x" --strip-components=1 &&
+           [[ $(cat "$tmp/x/VERSION" 2>/dev/null) == "$want" ]] && bash -n "$tmp/x/bin/lunchbox"; }; then
+      rm -rf "$tmp"; warn "Lunchbox $want: download or check failed"; return 1
+    fi
+    rm -rf "$dest"
+    mv "$tmp/x" "$dest"
+    rm -rf "$tmp"
+  fi
+  ln -sfn "$dest" /opt/lunchbox/current
+  log "Lunchbox $want is current; handing the update over to it"
+  LUNCHBOX_SELF_UPDATED=$want exec "$dest/bin/lunchbox" update --manifest "$m" "$@"
+}
+
+cmd_update() {
+  local given='' now='' base tmp rc=0
+  while (( $# )); do
+    case $1 in
+      --manifest) given=$2; shift 2 ;;
+      --now) now=now; shift ;;
+      *) die "update: unknown option $1" ;;
+    esac
+  done
+  config_load || exit 1
+  install_domain 2>/dev/null
+  tmp=$(mktemp -d)
+  if [[ -n $given ]]; then
+    if ! cp "$given" "$tmp/m.json" || ! cp "$given.minisig" "$tmp/m.json.minisig"; then rm -rf "$tmp"; exit 1; fi
+  else
+    base=$(cat "$LUNCHBOX_VAR/manifest-url" 2>/dev/null || echo "$MANIFEST_URL")
+    manifest_fetch "$base/$CHANNEL.json" "$tmp/m.json" ||
+      { update_result fetch-failed "" "$base/$CHANNEL.json"; rm -rf "$tmp"; exit 1; }
+  fi
+  # A newer Lunchbox release first, once the manifest that pins it is known to be good.
+  if manifest_verify "$tmp/m.json" "$tmp/m.json.minisig" "$CHANNEL" "$(manifest_last_serial)" 2>/dev/null; then
+    update_self "$tmp/m.json" ${now:+--now} ||
+      { update_result prepare-failed "$(jq -r .serial "$tmp/m.json")" "Lunchbox release"; rm -rf "$tmp"; exit 1; }
+  fi
+  update_run "$tmp/m.json" "$tmp/m.json.minisig" "$now" || rc=$?
+  rm -rf "$tmp"
+  return $rc
+}
+
+cmd_recover() {
+  config_load >/dev/null 2>&1 || true
+  install_domain 2>/dev/null
+  update_recover
 }
 
 # --- status -----------------------------------------------------------------------------------------
@@ -199,8 +280,10 @@ cmd_status() {
 
 case ${1:-} in
   install) shift; with_lock cmd_install "$@" ;;
+  update)  shift; LUNCHBOX_LOCK_WAIT=3600 with_lock cmd_update "$@" ;;
+  recover) LUNCHBOX_LOCK_WAIT=600 with_lock cmd_recover ;;
   status)  shift; cmd_status "$@" ;;
   health)  cmd_health ;;
   version) echo "$LUNCHBOX_VERSION" ;;
-  *) sed -n '3,7s/^# \{0,1\}//p' "$0"; exit 2 ;;
+  *) sed -n '3,12s/^# \{0,1\}//p' "$0"; exit 2 ;;
 esac

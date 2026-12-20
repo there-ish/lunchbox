@@ -15,12 +15,24 @@ source "$(dirname "${BASH_SOURCE[0]}")/common.sh"
 
 app_dir() { echo "$LUNCHBOX_STATE/apps/$1"; }
 
+# app_manifest <app>: the manifest the app runs. Usually the box's applied one; after an update that
+# finished some apps and rolled back another, each app keeps its own (installed.json records the
+# serial, $LUNCHBOX_VAR/manifests/ keeps the files). During an update, the app being updated uses the
+# new manifest (LB_TARGET_APP and LB_TARGET_MANIFEST).
+app_manifest() {
+  local app=$1 s
+  if [[ -n ${LB_TARGET_MANIFEST:-} && ${LB_TARGET_APP:-} == "$app" ]]; then echo "$LB_TARGET_MANIFEST"; return; fi
+  s=$(jq -r --arg a "$app" '.apps[$a].serial // empty' "$LUNCHBOX_VAR/installed.json" 2>/dev/null || true)
+  if [[ -n $s && -f $LUNCHBOX_VAR/manifests/$s.json ]]; then echo "$LUNCHBOX_VAR/manifests/$s.json"
+  else echo "$LUNCHBOX_MANIFEST"; fi
+}
+
 # manifest_image <app> <key>: the pinned image reference.
 manifest_image() {
-  jq -er --arg a "$1" --arg k "$2" '.apps[$a].images[$k]' "$LUNCHBOX_MANIFEST"
+  jq -er --arg a "$1" --arg k "$2" '.apps[$a].images[$k]' "$(app_manifest "$1")"
 }
 manifest_app() { # <app> <field>
-  jq -er --arg a "$1" --arg f "$2" '.apps[$a][$f]' "$LUNCHBOX_MANIFEST"
+  jq -er --arg a "$1" --arg f "$2" '.apps[$a][$f]' "$(app_manifest "$1")"
 }
 
 # compose_render <app> <env-content>: puts the manifest's template in place as compose.yml, and the

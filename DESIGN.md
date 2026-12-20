@@ -160,8 +160,8 @@ the Compose plugin comes from Docker's repo.
 | Volume | Filesystem | Holds |
 |---|---|---|
 | SSD: `/` | ext4 | Debian, `/opt/lunchbox` (the scripts, one folder per release) |
-| SSD: `/srv/lunchbox/state` | **Btrfs**, subvolume `@state` | Postgres for Immich, MariaDB for Nextcloud, Redis, Nextcloud `html/` and config, rendered compose files and `.env`s |
-| SSD: `/srv/lunchbox/pool` | Btrfs top level, same filesystem | `@state`, `@snapshots` (read-only snapshots of `@state`, named `<UTC time>-<kind>`: pre-update and nightly; keep the last 5) and `@state.broken-*` (states replaced by a rollback; keep the last 2). Rolling back unmounts `state`, renames `@state` aside, makes a writable copy of the snapshot as `@state` and mounts it again |
+| SSD: `/srv/lunchbox/state` | **Btrfs**, subvolume `@state` | `apps/<app>/`, **one subvolume per app**: Postgres for Immich, MariaDB for Nextcloud, Redis, Nextcloud `html/` and config, the rendered compose file and `.env`. Also `broken/` (app states replaced by a rollback; keep the last 2 per app) |
+| SSD: `/srv/lunchbox/pool` | Btrfs top level, same filesystem | `@state` and `@snapshots`: read-only snapshots of each app's subvolume, named `<UTC time>-<kind>-<app>` (pre-update and nightly; keep the last 5 per app). Rolling an app back renames its folder into `broken/` and makes a writable copy of its snapshot in its place, with the app stopped and the others running (changed while building step 4: a whole-`@state` rollback would also have undone the other apps' changes since the snapshot) |
 | Data disk: `/srv/lunchbox/data` | ext4 (or Btrfs) | `photos/` (Immich uploads), `files/` (Nextcloud data), `dbdumps/` (logical DB dumps), `hostconfig/`, plus `music/`, `memos/`, `media/` for extras. The same folder names as the guides, so a guides-style server's B2 backup carries on without re-uploading |
 
 **Decided: every sold box has two disks**, an SSD for the system and app state and a CMR hard drive for
@@ -455,17 +455,17 @@ prepare   download the new Lunchbox release if it's pinned, verify, unpack to /o
 for each app that changes (Lunchbox itself first, then Nextcloud, Collabora, Homepage, then Immich):
   1  stop        put Nextcloud in maintenance mode / pause Immich's jobs, then docker compose stop
   2  rollback    logical dump to data/dbdumps/pre-update/<serial>/ (pg_dumpall, mariadb-dump)
-     point       → btrfs snapshot -r @state → @snapshots/<UTC time>-pre-<serial>-<app>
-                 → record the current rendered compose and .env (they're in @state, so the snapshot has them)
+     point       → btrfs snapshot -r of the app's subvolume → @snapshots/<UTC time>-pre-<serial>-<app>
+                 (its rendered compose file and .env are in it, so the snapshot has them)
   3  apply       render the new template with the pinned digests → docker compose up -d
   4  migrate     app-specific hooks (below), with a time limit per app
   5  health      app-specific checks (below), repeated until healthy or the time limit
   6a ok          journal "ok", keep the snapshot (pruned later), move on to the next app
-  6b failed      ROLLBACK: compose down → replace @state with the pre-update snapshot
+  6b failed      ROLLBACK: compose down → replace the app's subvolume with its pre-update snapshot
                  → compose up with the old files → health check again
                  → report "failed, rolled back" (or "failed, ROLLBACK FAILED": stop the app and leave it for Matt)
                  → don't attempt the other apps, and don't retry this serial until a newer one comes
-after     prune images that no manifest in the last two serials uses; keep 5 snapshots;
+after     prune images that neither the new manifest nor the update's starting point uses; keep 5 snapshots per app;
           report the result (§6)
 ```
 
@@ -495,8 +495,11 @@ Immich's migrations only go forward. Running an older image against a migrated d
   tests it.
 - **Compose changes** (new services, renamed images, a different Postgres image): a new `template`, plus a
   `migrate` hook in `apps/immich/hooks/<template>.sh` that runs once, between stop and up.
-- **Postgres major or extension changes:** a hook that does dump → new empty cluster → restore, inside
-  the transaction. The snapshot is the fallback.
+- **Postgres major or extension changes:** where Immich ships a converter image, as v4 does for
+  Postgres 14 → 19 (`19-vectorchord1.5.0-upgrade`), the manifest names it as `postgres-upgrade`. Lunchbox
+  starts an existing database with it (the cluster is converted into `postgres/19/`, the old one kept as
+  `postgres/14.bak/`), then switches to the plain image, so an upgraded box ends up like a fresh install.
+  Otherwise a hook does dump → new empty cluster → restore. The snapshot is the fallback either way.
 - **Migration time:** the database migrates when the server starts; with a big library that can take a
   long time. The health check waits up to `migrate_timeout_min` (default 30) and watches the server log
   for a migration error, which fails it immediately.
@@ -510,7 +513,9 @@ Immich's migrations only go forward. Running an older image against a migrated d
 
 - **Majors:** one at a time, enforced by `upgrade_from`. Minors are just a new pinned digest.
 - **Migrate:** after `up`, run `occ upgrade`, then `occ db:add-missing-indices`, `db:add-missing-columns`,
-  `maintenance:repair`, install the pinned `nc_apps` versions, and turn maintenance mode off.
+  `maintenance:repair`, install the pinned `nc_apps` versions, and turn maintenance mode off. Maintenance
+  mode is on only while the database is dumped, and off again before the snapshot, so a rollback never
+  brings back a Nextcloud stuck in it.
 - **Health:** `occ status --output=json` shows `installed:true`, `maintenance:false`,
   `needsDbUpgrade:false`, and the expected version. `status.php` over `127.0.0.1` returns 200. A WebDAV
   `PROPFIND` as the support user succeeds. `occ app:list` shows the pinned apps enabled.
@@ -823,7 +828,16 @@ server on the host. A test VM is given that public key, never the real one.
    tagged, no key expiry, key file deleted, tailnet DNS ignored, apps over HTTPS with `tailscale serve`
    from the box and from Matt's laptop; 10 passed on 20 Dec 2026. The tailnet needs MagicDNS and HTTPS
    certificates on, and the first request on each port waits for its certificate).
-4. The updater with rollback; VM update and failure tests.
+4. The updater with rollback; VM update and failure tests (built 20 Dec 2026: `lib/update.sh`, `lunchbox
+   update|recover`, the daily timer and boot-time recovery in `system/`, per-app Btrfs subvolumes and
+   snapshots, the apps' stop/dump/migrate hooks; `tests/vm/run.sh update` installs release 1, seeds 20
+   photos and 5 files, then: tampered and replayed manifests ignored, a missing image and a nearly full
+   disk refused before anything changes, a broken Immich rolled back while Homepage keeps its update, a
+   power cut during Immich's migration rolled back at boot, then the real update to Immich v4.0.0 with
+   Postgres 14 → 19; every photo and file checked byte for byte after each. All 35 checks passed on
+   20 Dec 2026 (the reinstall check's log naming was fixed after the run; both reinstalls had reported
+   nothing to do). Not yet VM-tested: Lunchbox updating itself, and a fresh install straight onto
+   Immich v4).
 5. Backup (`backup setup`) and restore; heartbeat and reporting.
 6. Optional extras (`enable` / `disable`): Navidrome, Memos, Jellyfin.
 7. Own apps (`lunchbox apps`), isolated VMs (`lunchbox vm`) and `lunchbox import` from a guides-style server (including the extras' data).

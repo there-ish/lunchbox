@@ -70,14 +70,15 @@ _occ_app_set() {
 
 # Nextcloud's own apps, at the versions and checksums the manifest pins (the app store is turned off).
 nextcloud_apps() {
-  local id version url sha have tmp dir
+  local id version url sha have tmp dir m
   dir=$(app_dir nextcloud)/html/custom_apps
+  m=$(app_manifest nextcloud)
   have=$(occ app:list --output=json)
-  for id in $(jq -r '.apps.nextcloud.nc_apps // {} | keys[]' "$LUNCHBOX_MANIFEST"); do
-    version=$(jq -r --arg i "$id" '.apps.nextcloud.nc_apps[$i].version' "$LUNCHBOX_MANIFEST")
+  for id in $(jq -r '.apps.nextcloud.nc_apps // {} | keys[]' "$m"); do
+    version=$(jq -r --arg i "$id" '.apps.nextcloud.nc_apps[$i].version' "$m")
     if [[ $(jq -r --arg i "$id" '.enabled[$i] // empty' <<<"$have") == "$version" ]]; then continue; fi
-    url=$(jq -r --arg i "$id" '.apps.nextcloud.nc_apps[$i].url' "$LUNCHBOX_MANIFEST")
-    sha=$(jq -r --arg i "$id" '.apps.nextcloud.nc_apps[$i].sha256' "$LUNCHBOX_MANIFEST")
+    url=$(jq -r --arg i "$id" '.apps.nextcloud.nc_apps[$i].url' "$m")
+    sha=$(jq -r --arg i "$id" '.apps.nextcloud.nc_apps[$i].sha256' "$m")
     tmp=$(mktemp -d)
     curl -fsSL --proto '=https' -o "$tmp/app.tar.gz" "$url" || { rm -rf "$tmp"; warn "couldn't download $id"; return 1; }
     [[ $(sha256sum "$tmp/app.tar.gz" | cut -d' ' -f1) == "$sha" ]] ||
@@ -141,4 +142,45 @@ nextcloud_health() {
   occ status --output=json 2>/dev/null | jq -e --arg v "$want" \
     '.installed and (.maintenance | not) and (.needsDbUpgrade | not) and .versionstring == $v' >/dev/null &&
   curl -fsS -m 10 -o /dev/null -H 'Host: 127.0.0.1' http://127.0.0.1:8080/status.php
+}
+
+# --- updates (DESIGN.md §5 "Nextcloud") -------------------------------------------------------------
+
+# Maintenance mode while the database is dumped, so nothing changes under the dump.
+nextcloud_stop() { occ maintenance:mode --on >/dev/null 2>&1 || true; }
+
+nextcloud_dump() { # <dir>
+  local dir=$1
+  compose nextcloud stop app cron >/dev/null 2>&1
+  docker exec -e MYSQL_PWD="$(secret nextcloud-db-root)" nextcloud-db \
+    mariadb-dump -u root --single-transaction --all-databases > "$dir/nextcloud.sql.tmp" &&
+    mv "$dir/nextcloud.sql.tmp" "$dir/nextcloud.sql" || return 1
+  # Back on before the snapshot, so a rollback never restores a box stuck in maintenance mode.
+  compose nextcloud start app >/dev/null 2>&1
+  wait_for 300 nextcloud_installed && occ maintenance:mode --off >/dev/null
+}
+
+# After the new image starts (its entrypoint upgrades the code), finish the upgrade and the repairs.
+nextcloud_migrate() {
+  wait_for 1800 nextcloud_installed || { warn "nextcloud didn't come up after the update"; return 1; }
+  occ upgrade >/dev/null || true
+  occ db:add-missing-indices >/dev/null
+  occ db:add-missing-columns >/dev/null
+  occ db:add-missing-primary-keys >/dev/null
+  occ maintenance:repair >/dev/null
+  occ maintenance:mode --off >/dev/null 2>&1 || true
+}
+
+# After a rollback: files uploaded during the update are on the data disk but not in the restored
+# database; a scan brings them back (Rebuild and Recovery §1).
+nextcloud_after_rollback() {
+  wait_for 600 nextcloud_installed || return 1
+  occ maintenance:mode --off >/dev/null 2>&1 || true
+  occ files:scan --all >/dev/null 2>&1 || warn "nextcloud: the file scan after the rollback failed"
+}
+
+# Items Nextcloud knows about; mustn't go down across an update.
+nextcloud_count() {
+  docker exec -e MYSQL_PWD="$(secret nextcloud-db-root)" nextcloud-db \
+    mariadb -u root -N -B -e 'select count(*) from nextcloud.oc_filecache'
 }

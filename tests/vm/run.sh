@@ -4,6 +4,7 @@
 #
 #   tests/vm/run.sh install          install on a fresh VM, check it, re-run, reboot, check again
 #   tests/vm/run.sh install --twice  …then a second fresh VM must give the same fingerprint
+#   tests/vm/run.sh update           install release 1, then every failure case and the real update
 #   tests/vm/run.sh tailscale        install joining a real tailnet; apps over HTTPS (manual: needs a key)
 #   tests/vm/run.sh check <vm>       just the checks, on a test VM that's already installed
 #
@@ -193,11 +194,133 @@ scenario_tailscale() {
   vm_ssh "$vm" 'sudo tailscale logout' || true
 }
 
+# --- updates (DESIGN.md §10, "VM: update" and "VM: failure") -------------------------------------------
+
+# variant <name> [jq filter]: release 2's manifest, changed by the filter and signed, as $RUN/<name>.json.
+variant() {
+  jq "${2:-.}" "$RUN/release-2.json" > "$RUN/$1.json"
+  minisign -S -s "$RUN/test.key" -m "$RUN/$1.json" -x "$RUN/$1.json.minisig" >/dev/null
+}
+
+# update_with <vm> <name>: copies a manifest in, runs lunchbox update with it, prints the result.
+update_with() {
+  local vm=$1 name=$2
+  vm_copy "$vm" "$RUN/$name.json" "/tmp/$name.json"
+  vm_copy "$vm" "$RUN/$name.json.minisig" "/tmp/$name.json.minisig"
+  vm_ssh "$vm" "sudo lunchbox update --now --manifest /tmp/$name.json" >> "$RUN/$vm-updates.log" 2>&1 || true
+  last_result "$vm"
+}
+install_unchanged() { # <vm>: lunchbox install reports nothing to do; its output goes in the logs
+  local log=$RUN/$1-reinstall-$SECONDS.log
+  vm_ssh "$1" 'sudo lunchbox install' > "$log" 2>&1 || true
+  grep -q "nothing to do" "$log" || { grep -v "^$" "$log" | tail -8; return 1; }
+}
+last_result() { vm_ssh "$1" 'sudo jq -r .result /var/lib/lunchbox/last-update.json'; }
+app_version() { vm_ssh "$1" "sudo jq -r '.apps.$2.version' /var/lib/lunchbox/installed.json"; }
+data_ok() { vm_ssh "$1" 'sudo /root/box-data.sh verify'; }
+fingerprint_of() { vm_ssh "$1" 'sudo lunchbox status --fingerprint'; }
+
+scenario_update() {
+  local vm=lunchbox-test-up fp r i
+  vm_prepare
+  make_release
+  tools/make-manifest.sh tests/vm/release-2.spec.json > "$RUN/release-2.json" 2>>"$RUN/make-manifest.log"
+  say "fresh VM: $vm, installed at release 1 (Immich v3.4.3, Homepage v2.9.1)"
+  VMS+=("$vm")
+  vm_up "$vm" 2234
+  install_box "$vm" || { FAIL=$((FAIL + 1)); return 1; }
+  vm_copy "$vm" tests/vm/box-data.sh /tmp/box-data.sh
+  vm_ssh "$vm" 'sudo install -m 700 /tmp/box-data.sh /root/box-data.sh && sudo /root/box-data.sh seed'
+  fp=$(fingerprint_of "$vm")
+
+  say "(d) a tampered manifest is ignored"
+  variant tampered
+  sed -i 's/v4.0.0/v4.0.1/' "$RUN/tampered.json"
+  check "rejected" test "$(update_with "$vm" tampered)" == manifest-rejected
+  check "nothing changed" test "$(fingerprint_of "$vm")" == "$fp"
+
+  say "(d) a replayed manifest (the one already applied) is ignored"
+  cp "$RUN/stable.json" "$RUN/replay.json"; cp "$RUN/stable.json.minisig" "$RUN/replay.json.minisig"
+  check "up to date, nothing applied" test "$(update_with "$vm" replay)" == up-to-date
+  check "nothing changed" test "$(fingerprint_of "$vm")" == "$fp"
+
+  say "(a) an image that doesn't exist fails before anything changes"
+  variant baddigest '.apps.immich.images.server |= sub("@sha256:.*"; "@sha256:" + ("0" * 63) + "1")'
+  check "failed in prepare" test "$(update_with "$vm" baddigest)" == prepare-failed
+  check "nothing changed" test "$(fingerprint_of "$vm")" == "$fp"
+  check "no update started" vm_ssh "$vm" '! sudo test -e /var/lib/lunchbox/journal.json'
+
+  say "(e) a nearly full data disk is refused"
+  variant full '.serial = 3'
+  vm_ssh "$vm" 'd=/srv/lunchbox/data; sudo fallocate -l $(( $(df --output=avail -B1 $d | tail -1) - $(df --output=size -B1 $d | tail -1) * 3 / 100 )) $d/filler'
+  check "refused" test "$(update_with "$vm" full)" == prepare-failed
+  vm_ssh "$vm" 'sudo rm -f /srv/lunchbox/data/filler'
+  check "nothing changed" test "$(fingerprint_of "$vm")" == "$fp"
+
+  say "(b) an update that breaks Immich is rolled back"
+  variant broken '.serial = 4 | .apps.immich.images.server = .apps.immich.images.ml | .apps.immich.migrate_timeout_min = 2'
+  check "failed and rolled back" test "$(update_with "$vm" broken)" == failed-rolled-back
+  check "Immich back on v3.4.3" test "$(app_version "$vm" immich)" == v3.4.3
+  check "Homepage, updated before Immich, kept v2.10.0" test "$(app_version "$vm" homepage)" == v2.10.0
+  check "every app healthy" vm_ssh "$vm" 'sudo lunchbox health'
+  check "every photo and file intact" data_ok "$vm"
+  check "the broken state kept for a post-mortem" vm_ssh "$vm" 'sudo ls /srv/lunchbox/state/broken | grep -q immich'
+  check "each app's state is its own subvolume" vm_ssh "$vm" '
+    for a in collabora nextcloud immich homepage; do sudo btrfs subvolume show /srv/lunchbox/state/apps/$a >/dev/null || exit 1; done'
+  check "the same serial isn't retried" test "$(update_with "$vm" broken)" == failed-rolled-back
+  check "install afterwards changes nothing" install_unchanged "$vm"
+
+  say "(c) power cut in the middle of Immich's database migration"
+  variant cut '.serial = 5'
+  vm_copy "$vm" "$RUN/cut.json" /tmp/cut.json
+  vm_copy "$vm" "$RUN/cut.json.minisig" /tmp/cut.json.minisig
+  vm_ssh "$vm" 'sudo systemd-run -q --unit=lunchbox-test-update /usr/local/sbin/lunchbox update --now --manifest /tmp/cut.json'
+  r=
+  for ((i = 0; i < 1800; i++)); do
+    r=$(vm_ssh "$vm" 'sudo jq -r ".apps[-1] | \"\(.name) \(.step)\"" /var/lib/lunchbox/journal.json 2>/dev/null' || true)
+    [[ $r == "immich migrate" ]] && break
+    sleep 1
+  done
+  echo "  journal says: $r; cutting the power"
+  vm_ssh "$vm" 'echo b | sudo tee /proc/sysrq-trigger' >/dev/null 2>&1 || true
+  sleep 10
+  vm_wait_ssh "$vm" 360
+  for ((i = 0; i < 120; i++)); do
+    [[ $(last_result "$vm" 2>/dev/null) == interrupted-rolled-back ]] && break
+    sleep 5
+  done
+  check "the cut came during the migration" test "$r" == "immich migrate"
+  check "rolled back at boot" test "$(last_result "$vm")" == interrupted-rolled-back
+  check "Immich back on v3.4.3" test "$(app_version "$vm" immich)" == v3.4.3
+  check "every app healthy" vm_ssh "$vm" 'for i in $(seq 60); do sudo lunchbox health >/dev/null && exit 0; sleep 5; done; exit 1'
+  check "every photo and file intact" data_ok "$vm"
+
+  say "the real update: Immich v3.4.3 → v4.0.0, Postgres 14 → 19"
+  variant real '.serial = 6'
+  check "updated" test "$(update_with "$vm" real)" == ok
+  check "Immich is v4.0.0" test "$(app_version "$vm" immich)" == v4.0.0
+  check "every app healthy" vm_ssh "$vm" 'sudo lunchbox health'
+  check "every photo and file intact" data_ok "$vm"
+  check "database converted to Postgres 19" vm_ssh "$vm" '[[ $(sudo cat /srv/lunchbox/state/apps/immich/postgres/19/PG_VERSION) == 19 ]]'
+  check "the previous release's images kept for a rollback" vm_ssh "$vm" '
+    sudo docker image inspect "$(sudo jq -r .apps.immich.images.server /var/lib/lunchbox/manifests/1.json)" >/dev/null'
+  check "running the plain Postgres 19 image, like a fresh install" vm_ssh "$vm" '
+    [[ $(sudo docker inspect -f "{{.Config.Image}}" immich_postgres) == $(sudo jq -r .apps.immich.images.postgres /var/lib/lunchbox/manifest.json) ]]'
+  check "a database dump and a snapshot from before it" vm_ssh "$vm" '
+    sudo test -s /srv/lunchbox/data/dbdumps/pre-update/6/immich.sql.gz && sudo ls /srv/lunchbox/pool/@snapshots | grep -q pre-6-immich'
+  check "the applied serial is 6" vm_ssh "$vm" '[[ $(sudo cat /var/lib/lunchbox/applied-serial) == 6 ]]'
+  check "running the update again: up to date" test "$(update_with "$vm" real)" == up-to-date
+  check "install afterwards changes nothing" install_unchanged "$vm"
+  vm_reboot "$vm"
+  check "healthy after a reboot" vm_ssh "$vm" 'for i in $(seq 60); do sudo lunchbox health >/dev/null && exit 0; sleep 5; done; exit 1'
+}
+
 case ${1:-} in
   install) shift; scenario_install "$@" || true ;;
   tailscale) scenario_tailscale || true ;;
+  update)  scenario_update || true ;;
   check)   check_box "$2" ;;   # the checks alone, on a VM that's already installed (for development)
-  *) sed -n '2,10s/^# \{0,1\}//p' "$0"; exit 2 ;;
+  *) sed -n '2,11s/^# \{0,1\}//p' "$0"; exit 2 ;;
 esac
 say "$PASS passed, $FAIL failed (logs in $RUN)"
 (( FAIL == 0 ))

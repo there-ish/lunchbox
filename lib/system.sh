@@ -124,3 +124,19 @@ vm.overcommit_memory = 1
 EOF
   (( LUNCHBOX_CHANGES == before )) || sysctl -q -p /etc/sysctl.d/60-lunchbox.conf
 }
+
+# The box's time zone (the maintenance window is in local time) and Lunchbox's own units.
+system_timezone() {
+  [[ $(timedatectl show -p Timezone --value 2>/dev/null) == "$TZ" ]] && return 0
+  timedatectl set-timezone "$TZ" && changed "time zone $TZ"
+}
+
+system_units() {
+  local u before=$LUNCHBOX_CHANGES
+  for u in lunchbox-update.service lunchbox-update.timer lunchbox-recover.service; do
+    ensure_file "/etc/systemd/system/$u" 0644 < "$LUNCHBOX_HOME/system/$u"
+  done
+  (( LUNCHBOX_CHANGES == before )) || systemctl daemon-reload
+  systemctl is-enabled -q lunchbox-recover.service || { systemctl enable -q lunchbox-recover.service; changed "enabled update recovery at boot"; }
+  systemctl is-enabled -q lunchbox-update.timer || { systemctl enable -q --now lunchbox-update.timer; changed "enabled the daily update timer"; }
+}

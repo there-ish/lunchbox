@@ -1,0 +1,11 @@
+[Unit]
+Description=Lunchbox: roll back an update that was interrupted (power cut, crash)
+After=docker.service local-fs.target
+Requires=docker.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/lunchbox recover
+
+[Install]
+WantedBy=multi-user.target

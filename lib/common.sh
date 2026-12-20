@@ -45,10 +45,12 @@ ensure_dir() {
 # Runs a command holding the Lunchbox lock, which the updater and the backup share (DESIGN.md §5).
 # Returns 75 (EX_TEMPFAIL) if another job holds it for longer than LUNCHBOX_LOCK_WAIT seconds.
 with_lock() {
+  # A Lunchbox that has just replaced itself (exec) already holds the lock.
+  if [[ -n ${LUNCHBOX_LOCK_HELD:-} ]]; then "$@"; return; fi
   ensure_dir "$LUNCHBOX_VAR" 0755 || return 1
   (
     flock -w "${LUNCHBOX_LOCK_WAIT:-0}" 9 || { warn "another Lunchbox job is running"; exit 75; }
-    "$@"
+    LUNCHBOX_LOCK_HELD=1 "$@"
   ) 9>"$LUNCHBOX_VAR/lock"
 }
 

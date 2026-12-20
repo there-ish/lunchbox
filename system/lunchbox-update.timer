@@ -1,0 +1,10 @@
+[Unit]
+Description=Lunchbox: daily update check, at a random time in the 02:00-05:00 maintenance window
+
+[Timer]
+OnCalendar=*-*-* 02:00:00
+RandomizedDelaySec=3h
+AccuracySec=1min
+
+[Install]
+WantedBy=timers.target
