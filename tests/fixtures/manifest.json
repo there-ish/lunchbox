@@ -1,0 +1,43 @@
+{
+  "schema": 1,
+  "channel": "stable",
+  "serial": 7,
+  "released": "2027-01-14T00:00:00Z",
+  "expires": "2027-06-14T00:00:00Z",
+  "notes": "Test manifest. Versions and digests are made up.",
+  "lunchbox": {
+    "version": "1.2.0",
+    "url": "https://example.invalid/lunchbox-1.2.0.tar.gz",
+    "sha256": "ef7adbf82d2562598c5407639e490f37aaf8322f638e84bdfef8f33592f9d6a6"
+  },
+  "apps": {
+    "immich": {
+      "version": "v2.6.1",
+      "template": "immich/v2.6",
+      "images": {
+        "server": "ghcr.io/immich-app/immich-server:v2.6.1@sha256:0000000000000000000000000000000000000000000000000000000000000001",
+        "postgres": "ghcr.io/immich-app/postgres:14-vectorchord0.4.3@sha256:0000000000000000000000000000000000000000000000000000000000000002",
+        "redis": "docker.io/valkey/valkey:8-bookworm@sha256:0000000000000000000000000000000000000000000000000000000000000003"
+      },
+      "upgrade_from": ["v2.5.*", "v2.6.*"],
+      "migrate_timeout_min": 45
+    },
+    "nextcloud": {
+      "version": "33.0.6",
+      "major": 33,
+      "template": "nextcloud/v33",
+      "images": {
+        "app": "docker.io/library/nextcloud:33.0.6-apache@sha256:0000000000000000000000000000000000000000000000000000000000000004",
+        "db": "docker.io/library/mariadb:11.4.9@sha256:0000000000000000000000000000000000000000000000000000000000000005"
+      },
+      "upgrade_from": ["32.*", "33.*"],
+      "nc_apps": { "calendar": "6.1.2", "contacts": "8.1.1" }
+    },
+    "memos": {
+      "version": "0.25.3",
+      "template": "memos/v0.25",
+      "images": { "memos": "docker.io/neosmemo/memos:0.25.3@sha256:0000000000000000000000000000000000000000000000000000000000000006" },
+      "upgrade_from": ["0.24.*", "0.25.*"]
+    }
+  }
+}

@@ -1,0 +1,3 @@
+# jq filters are written in single quotes on purpose: their $names are jq variables, not shell ones.
+disable=SC2016
+external-sources=true

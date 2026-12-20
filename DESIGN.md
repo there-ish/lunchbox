@@ -161,7 +161,7 @@ the Compose plugin comes from Docker's repo.
 |---|---|---|
 | SSD: `/` | ext4 | Debian, `/opt/lunchbox` (the scripts, one folder per release) |
 | SSD: `/srv/lunchbox/state` | **Btrfs**, subvolume `@state` | Postgres for Immich, MariaDB for Nextcloud, Redis, Nextcloud `html/` and config, rendered compose files and `.env`s |
-| SSD: `/srv/lunchbox/snapshots` | Btrfs, same filesystem | Read-only snapshots of `@state` (pre-update and nightly; keep the last 5) |
+| SSD: `/srv/lunchbox/pool` | Btrfs top level, same filesystem | `@state`, `@snapshots` (read-only snapshots of `@state`, named `<UTC time>-<kind>`: pre-update and nightly; keep the last 5) and `@state.broken-*` (states replaced by a rollback; keep the last 2). Rolling back unmounts `state`, renames `@state` aside, makes a writable copy of the snapshot as `@state` and mounts it again |
 | Data disk: `/srv/lunchbox/data` | ext4 (or Btrfs) | `photos/` (Immich uploads), `files/` (Nextcloud data), `dbdumps/` (logical DB dumps), `hostconfig/`, plus `music/`, `memos/`, `media/` for extras. The same folder names as the guides, so a guides-style server's B2 backup carries on without re-uploading |
 
 **Decided: every sold box has two disks**, an SSD for the system and app state and a CMR hard drive for
@@ -455,7 +455,7 @@ prepare   download the new Lunchbox release if it's pinned, verify, unpack to /o
 for each app that changes (Lunchbox itself first, then Nextcloud, Collabora, Homepage, then Immich):
   1  stop        put Nextcloud in maintenance mode / pause Immich's jobs, then docker compose stop
   2  rollback    logical dump to data/dbdumps/pre-update/<serial>/ (pg_dumpall, mariadb-dump)
-     point       → btrfs snapshot -r @state → snapshots/pre-<serial>-<app>
+     point       → btrfs snapshot -r @state → @snapshots/<UTC time>-pre-<serial>-<app>
                  → record the current rendered compose and .env (they're in @state, so the snapshot has them)
   3  apply       render the new template with the pinned digests → docker compose up -d
   4  migrate     app-specific hooks (below), with a time limit per app
@@ -807,10 +807,12 @@ server on the host. A test VM is given that public key, never the real one.
 
 ## 11. Build order (after review)
 
-1. **Spike, about a day** (done 19 Dec 2026 except the Tailscale part; findings in §13): Debian 13 VM; Docker from Debian's packages with Immich's compose; Btrfs
+1. **Spike, about a day** (done 20 Dec 2026; findings in §13): Debian 13 VM; Docker from Debian's packages with Immich's compose; Btrfs
    snapshot and rollback of a migrated Immich database; slice limits under load; an isolated libvirt VM; the
    Tailscale questions (§7, and the GitHub-org sign-up). Findings go back into this document.
-2. The `lib/` core with unit tests: manifest verification, journal, snapshot.
+2. The `lib/` core with unit tests: manifest verification, journal, snapshot (done 20 Dec 2026:
+   `lib/common.sh`, `manifest.sh`, `journal.sh`, `snapshot.sh`; 69 bats tests in `tests/unit`, run by
+   `tests/run.sh` and GitHub Actions).
 3. `lunchbox install` for Immich, Nextcloud, Collabora and Homepage on the `debian` target; VM install tests.
 4. The updater with rollback; VM update and failure tests.
 5. Backup (`backup setup`) and restore; heartbeat and reporting.
