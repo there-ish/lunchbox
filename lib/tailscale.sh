@@ -8,7 +8,8 @@ _LUNCHBOX_TAILSCALE=1
 source "$(dirname "${BASH_SOURCE[0]}")/common.sh"
 
 # HTTPS port on the tailnet -> the app's port on 127.0.0.1 (the guides' ports).
-TS_SERVE=(443:8080 8443:2283 9443:9980 8000:3000)
+# 8001 is the support panel (lib/panel.sh).
+TS_SERVE=(443:8080 8443:2283 9443:9980 8000:3000 8001:8101)
 
 ts_running() { [[ $(tailscale status --json 2>/dev/null | jq -r '.BackendState') == Running ]]; }
 

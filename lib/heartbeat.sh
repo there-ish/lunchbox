@@ -63,6 +63,14 @@ heartbeat_problems() {
     u=$(ownapp_uncapped | paste -sd' ')
     [[ -z $u ]] || echo "own apps: containers outside every cap: $u"
   fi
+  # A device the family added to their tailnet drops off after 180 days unless key expiry is turned off
+  # (handover asks them to): warn 30 days ahead (DESIGN.md §7).
+  if [[ ${TAILSCALE:-on} != off ]] && command -v tailscale >/dev/null; then
+    u=$(tailscale status --json 2>/dev/null | jq -r '.Self.KeyExpiry // empty' || true)
+    if [[ -n $u ]] && (( $(iso_to_epoch "$u" || echo 0) - $(now_epoch) < 30 * 86400 )); then
+      echo "tailscale: the box's key expires ${u%%T*}: turn off key expiry in the Tailscale console"
+    fi
+  fi
   u=$(systemctl list-units --failed --plain --no-legend 'lunchbox-vm@*' 2>/dev/null | awk '{print $1}' | paste -sd' ')
   [[ -z $u ]] || echo "isolated VMs: failed: $u"
   return 0

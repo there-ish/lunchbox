@@ -165,6 +165,13 @@ system_units() {
   done
   (( LUNCHBOX_CHANGES == before )) || systemctl daemon-reload
   systemctl is-enabled -q lunchbox-recover.service || { systemctl enable -q lunchbox-recover.service; changed "enabled update recovery at boot"; }
+  # The support panel, restarted when a new Lunchbox release is current.
+  if [[ -f /etc/systemd/system/lunchbox-panel.service ]]; then
+    systemctl is-enabled -q lunchbox-panel.service || { systemctl enable -q lunchbox-panel.service; changed "enabled the support panel"; }
+    if [[ $(cat "$LUNCHBOX_VAR/panel-version" 2>/dev/null) != "${LUNCHBOX_VERSION:-}" ]] || ! systemctl is-active -q lunchbox-panel.service; then
+      systemctl restart lunchbox-panel.service && echo "${LUNCHBOX_VERSION:-}" | write_atomic "$LUNCHBOX_VAR/panel-version"
+    fi
+  fi
   for f in "$LUNCHBOX_HOME"/system/lunchbox-*.timer; do
     u=${f##*/}
     # Signed updates stopped when support was left (lunchbox release, DESIGN.md §7).

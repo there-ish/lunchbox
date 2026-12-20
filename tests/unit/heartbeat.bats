@@ -12,6 +12,14 @@ setup() {
   echo '{"result":"ok","last_ok":"2027-02-01T01:30:00Z"}' > "$LUNCHBOX_VAR/last-backup.json"
   echo '{"result":"up-to-date","serial":7,"detail":"","time":"2027-02-01T02:40:00Z"}' > "$LUNCHBOX_VAR/last-update.json"
   echo 2027-02-01T02:40:00Z > "$LUNCHBOX_VAR/last-update-check"
+  # Tailscale, as a box in the family's tailnet with key expiry off.
+  mkdir -p "$BATS_TEST_TMPDIR/stubs"
+  cat > "$BATS_TEST_TMPDIR/stubs/tailscale" <<'EOF'
+#!/bin/bash
+if [[ -n ${TS_JSON:-} ]]; then echo "$TS_JSON"; else echo '{"Self": {}}'; fi
+EOF
+  chmod +x "$BATS_TEST_TMPDIR/stubs/tailscale"
+  PATH=$BATS_TEST_TMPDIR/stubs:$PATH
 }
 
 @test "all well: no problems" {
@@ -94,4 +102,19 @@ setup() {
   [[ -z $(heartbeat_problems 0) ]]
   printf 'some avg10=40.00 avg60=20.00 avg300=19.00 total=1\nfull avg10=30.00 avg60=10.00 avg300=12.50 total=1\n' > "$HEARTBEAT_CGROUP/lunchbox.slice/memory.pressure"
   [[ $(heartbeat_problems 0) == "memory: the family apps are short of memory (stalled 12% of the last 5 minutes)" ]]
+}
+
+@test "the box's Tailscale key expiring within 30 days is a problem; later, or off, isn't" {
+  TS_JSON='{"Self": {"KeyExpiry": "2027-02-20T00:00:00Z"}}' run heartbeat_problems 0
+  [[ $output == "tailscale: the box's key expires 2027-02-20: turn off key expiry in the Tailscale console" ]]
+  TS_JSON='{"Self": {"KeyExpiry": "2027-06-01T00:00:00Z"}}' run heartbeat_problems 0
+  [[ -z $output ]]
+  TAILSCALE=off TS_JSON='{"Self": {"KeyExpiry": "2027-02-02T00:00:00Z"}}' run heartbeat_problems 0
+  [[ -z $output ]]
+}
+
+@test "the report says whether support is on" {
+  [[ $(heartbeat_body "" | jq -r .support) == none ]]
+  echo 'ssh-ed25519 AAAA test' > "$LUNCHBOX_ETC/support-keys"
+  [[ $(heartbeat_body "" | jq -r .support) == on ]]
 }

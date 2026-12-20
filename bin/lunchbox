@@ -33,6 +33,10 @@
 #   lunchbox support [on|off]              the customer's support switch: off stops Matt logging in
 #   lunchbox admin-login <app>             a one-off admin login for an app (immich, nextcloud, collabora,
 #                                          navidrome, jellyfin); support-login is the same, for Matt
+#   lunchbox handover [--step family|tailnet|panel|backup|sheet] [backup setup options]
+#                                          hand the box to its family: accounts, their tailnet, the panel's
+#                                          password, their B2 backup, the sheet (carries on if interrupted)
+#   lunchbox panel-password                set the support panel's password (asks twice)
 #   lunchbox release [--report off|keep|<url>] [--updates keep|stop]
 #                                          leave support for good; the box becomes a DIY box
 #   lunchbox status [--fingerprint]        versions and health; --fingerprint prints what every box shares
@@ -42,7 +46,7 @@ set -euo pipefail
 
 LUNCHBOX_HOME=$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)
 export LUNCHBOX_HOME
-for f in common config manifest system disks compose tailscale journal snapshot update backup heartbeat extras ownapps vm import support family; do
+for f in common config manifest system disks compose tailscale journal snapshot update backup heartbeat extras ownapps vm import support family panel handover; do
   # shellcheck source=/dev/null
   source "$LUNCHBOX_HOME/lib/$f.sh"
 done
@@ -112,10 +116,11 @@ install_self() {
     if [[ ! -d $dest ]] || ! diff -rq "$LUNCHBOX_HOME/lib" "$dest/lib" >/dev/null 2>&1 ||
        ! diff -rq "$LUNCHBOX_HOME/apps" "$dest/apps" >/dev/null 2>&1 ||
        ! diff -rq "$LUNCHBOX_HOME/system" "$dest/system" >/dev/null 2>&1 ||
+       ! diff -rq "$LUNCHBOX_HOME/panel" "$dest/panel" >/dev/null 2>&1 ||
        ! diff -q "$LUNCHBOX_HOME/bin/lunchbox" "$dest/bin/lunchbox" >/dev/null 2>&1; then
       rm -rf "$dest.new"
       mkdir -p "$dest.new"
-      local parts=(bin lib apps system VERSION LICENSE) d
+      local parts=(bin lib apps system panel VERSION LICENSE) d
       for d in keys channels; do [[ -d $LUNCHBOX_HOME/$d ]] && parts+=("$d"); done
       (cd "$LUNCHBOX_HOME" && tar -cf - --exclude-vcs "${parts[@]}") | tar -xf - -C "$dest.new"
       rm -rf "$dest"
@@ -858,6 +863,14 @@ EOF
   log "last step: remove the share in your Tailscale console (Machines → $(hostname) → Share → remove the support tailnet)"
 }
 
+cmd_panel_password() {
+  local pw
+  pw=$(read_new_password "Support panel password (at least 10 characters)") || die "no password"
+  family_password_ok "$pw" || die "at least 10 characters, please"
+  panel_set_password <<<"$pw" || exit 1
+  log "the support panel's password is set"
+}
+
 cmd_recover() {
   config_load >/dev/null 2>&1 || true
   install_domain 2>/dev/null
@@ -925,8 +938,10 @@ case ${1:-} in
   admin-login) shift; cmd_admin_login "$@" ;;
   support-login) shift; cmd_support_login "$@" ;;
   release) shift; with_lock cmd_release "$@" ;;
+  handover) shift; with_lock handover_run "$@" ;;
+  panel-password) cmd_panel_password ;;
   status)  shift; cmd_status "$@" ;;
   health)  cmd_health ;;
   version) echo "$LUNCHBOX_VERSION" ;;
-  *) sed -n '3,40s/^# \{0,1\}//p' "$0"; exit 2 ;;
+  *) sed -n '3,44s/^# \{0,1\}//p' "$0"; exit 2 ;;
 esac

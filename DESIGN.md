@@ -301,6 +301,22 @@ and the rclone recovery passwords. If the customer would rather choose passwords
 later, Immich users get its "must change password at first login" flag, and Nextcloud users get a one-off
 password-reset link.
 
+As built (step 8): `lunchbox family add|remove|list` (the panel's Add and Remove run it) makes the ordinary
+accounts in Immich (storage label = username, set at creation), Nextcloud, Navidrome and Jellyfin;
+family members sign in to Immich with their email and to the rest with their username, and the list is
+kept in `/etc/lunchbox/family.json` (no passwords). "Later" gives a one-off password, shown once, with
+Immich's must-change flag; Nextcloud has no such flag and boxes send no email, so the sheet asks them to
+change it (changed from the reset link). Removing someone: Nextcloud and Jellyfin disable the account,
+Navidrome gets a password nobody knows, and Immich, which has no "disabled", gets its gentle delete,
+which `family add` undoes, after Lunchbox sets its delete delay to ten years so the photos stay. Neither
+Navidrome nor Jellyfin can have its admin password reset, so theirs are kept as root-only secrets on the
+box, as Collabora's already was (changed from "nobody keeps": with support off Matt has no root, so it
+keeps nothing from him). `lunchbox admin-login <app>` makes a one-off admin login (Immich and Nextcloud by
+resetting the password); `support-login` is the same, refused unless support is on. `lunchbox handover`
+runs five steps (family, tailnet, panel, backup, sheet), each recorded, so an interrupted handover carries
+on where it stopped and `--step` redoes one. The sheet is printed and kept as
+`/etc/lunchbox/handover-sheet.txt`, without any passwords.
+
 ### Optional extras (decided)
 
 Navidrome (music) and Jellyfin (films), as in the guides' *Optional Extras* A and D. They're off unless
@@ -719,6 +735,19 @@ at the customer's request, and:
 The box is then exactly a DIY box. Nothing the customer relies on (their tailnet, their B2 account, their
 rclone passwords) depended on Matt.
 
+As built (step 8): Matt's SSH public keys sit in `/etc/lunchbox/support-keys` (from the install stick), and
+an sshd drop-in makes sshd take the `lunchbox` user's keys only from `/etc/ssh/lunchbox/authorized_keys`,
+which `lunchbox support on|off` fills or empties; off also ends open sessions, and a re-install keeps the
+switch where it is. The drop-in also turns off password and root logins, and is only written on a box
+with support keys, so a DIY box's own SSH set-up is never touched. The heartbeat reports `support`
+(`on`, `off`, `released` or `none`) and fails 30 days before the box's Tailscale key would expire. The
+panel is `panel/panel.py` (`lunchbox-panel.service`) on `127.0.0.1:8101`, published on 8001: a PBKDF2
+hash of the family's password, five wrong passwords lock sign-in for a minute, sessions in memory only,
+`SameSite=Strict` cookies and a per-session token on every form, and every change made by running
+`lunchbox`, with a new member's password passed on stdin. `lunchbox release` (or the panel, with
+`release` typed) removes the keys file for good, sets `REPORT_URL` to empty or the customer's own
+`https://` URL, and with `--updates stop` turns the update timer off for good.
+
 ### Cloudflare Tunnel (documented fallback, not installed by default)
 
 `docs/cloudflare-tunnel.md` explains how to run `cloudflared` as one more Compose service, publish Nextcloud
@@ -912,8 +941,15 @@ server on the host. A test VM is given that public key, never the real one.
    Jellyfin 12.3 → 12.4); `disable navidrome` keeps its music and settings and a later `install` leaves it
    off; enabling it again keeps its admin; `disable jellyfin --delete-data` deletes nothing on a wrong
    answer and everything on its name. All 28 checks passed on 20 Dec 2026).
-7. Own apps (`lunchbox apps`), isolated VMs (`lunchbox vm`) and `lunchbox import` from a guides-style server (including the extras' data).
+7. Own apps (`lunchbox apps`), isolated VMs (`lunchbox vm`) and `lunchbox import` from a guides-style server (including the extras' data)
+   (built 21 Dec 2026: `lib/ownapps.sh`, `lib/vm.sh`, `lib/import.sh`, `lunchbox apps|vm|import`,
+   `backup setup --existing`. VM tests: `isolation` 23 checks, `import` 16, and `backup` again 26, all
+   passed on 21 Dec 2026. The import test found that Immich's own backups dump the one database, so they're
+   loaded into `immich`, not `postgres`).
 8. Installer ISO, handover, support panel and `release`, `tools/` (make, sign, promote, new-box).
+   (In progress: family members, `admin-login`, the support switch, `release`, `handover` and the panel
+   are built, with unit tests and the VM scenarios `support` and `handover`. Still to build: the
+   installer ISO and first boot, `tools/new-box.sh`, and the release tools.)
 9. **Rollout:** move Matt's server onto Lunchbox (the canary; §12); build the brother's OptiPlex and burn
    it in at Matt's on the canary channel; hand it over as the pilot.
 10. **Once the first release is public:** add a note to the start of the Family Cloud guides recommending

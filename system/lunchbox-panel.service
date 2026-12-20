@@ -1,0 +1,15 @@
+[Unit]
+Description=Lunchbox support panel (DESIGN.md §7)
+After=network-online.target docker.service
+Wants=network-online.target
+
+[Service]
+# Runs as root: everything it changes, it changes by running lunchbox. It listens on 127.0.0.1 only;
+# tailscale serve publishes it on the tailnet over HTTPS.
+ExecStart=/usr/bin/python3 -I /opt/lunchbox/current/panel/panel.py
+Restart=always
+RestartSec=5
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

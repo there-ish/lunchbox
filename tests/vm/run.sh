@@ -10,6 +10,7 @@
 #   tests/vm/run.sh isolation        own apps held to their caps; an isolated VM reaches the internet only
 #   tests/vm/run.sh import           a guides-built server's HDD taken over by Lunchbox, then undone
 #   tests/vm/run.sh support          family members, admin logins, the support switch and release
+#   tests/vm/run.sh handover         handover answered as a family would; the support panel
 #   tests/vm/run.sh tailscale        install joining a real tailnet; apps over HTTPS (manual: needs a key)
 #   tests/vm/run.sh check <vm>       just the checks, on a test VM that's already installed
 #
@@ -738,6 +739,79 @@ scenario_support() {
   check "released: the family can still sign in" can_login "$vm" nextcloud ana ana-test-only-2
 }
 
+# --- handover and the support panel (DESIGN.md §3, §7) ----------------------------------------------------
+
+# panel <vm> <curl args…>: the support panel, from inside the VM (it listens on 127.0.0.1 only).
+# P=<path> picks the page (default /).
+panel() { local vm=$1; shift; vm_ssh "$vm" "curl -s -b /tmp/jar -c /tmp/jar $* http://127.0.0.1:8101/${P:-}"; }
+panel_unset() { panel "$1" | grep -q "hasn.t been set up yet"; }
+panel_refuses_wrong() { [[ $(P=login panel "$1" -o /dev/null -w '%{http_code}' -d password=wrong-password-1) == 401 ]]; }
+panel_home_ok() {
+  local out
+  out=$(panel "$1")
+  [[ $out == *"Everything is working"* && $out == *ana@test.invalid* && $out == *"Support access is on"* ]]
+}
+ana_signs_in() { can_login "$1" immich ana@test.invalid ana-test-only-1 && can_login "$1" nextcloud ana ana-test-only-1; }
+sheet_printed() {
+  grep -q 'Test Family Cloud: handover sheet' "$1" && grep -q 'Ana Test: Photos ana@test.invalid, other apps ana' "$1" &&
+    grep -q 'https://lunchbox-test.invalid:8001' "$1"
+}
+panel_csrf() { panel "$1" | sed -nE 's/.*name="csrf" value="([^"]+)".*/\1/p' | head -1; }
+handover_again_asks_nothing() {
+  vm_ssh "$1" 'sudo lunchbox handover < /dev/null' > "$RUN/$1-handover-2.log" 2>&1 &&
+    [[ $(grep -c "done already" "$RUN/$1-handover-2.log") == 5 ]]
+}
+
+scenario_handover() {
+  local vm=lunchbox-test-ho share=$LB_TEST_WORK/offsite pw t
+  vm_prepare
+  make_release || return 1
+  rm -rf "$share"; mkdir -p "$share"
+  ssh-keygen -q -t ed25519 -N '' -C support-test -f "$RUN/support-key"
+  say "fresh VM: $vm, a sold box before handover; a folder on the laptop stands in for B2"
+  VMS+=("$vm")
+  LB_TEST_SHARE=$share vm_up "$vm" 2242
+  vm_copy "$vm" "$RUN/support-key.pub" /tmp/support-keys
+  vm_ssh "$vm" 'sudo useradd -m -s /bin/bash -G sudo lunchbox && sudo install -D -m 644 /tmp/support-keys /etc/lunchbox/support-keys'
+  install_box "$vm" $'DOMAIN=lunchbox-test.invalid\nTAILSCALE=off' || { FAIL=$((FAIL + 1)); return 1; }
+  vm_mount_offsite "$vm"
+  vm_copy "$vm" tests/vm/accounts.sh /tmp/accounts.sh
+  vm_ssh "$vm" 'sudo install -m 755 /tmp/accounts.sh /root/'
+  check "the panel is running, and asks for a password it doesn't have yet" panel_unset "$vm"
+
+  say "lunchbox handover, answered as a family would"
+  # Ana types her password; Bob takes a one-off one; then the panel's password; the backup needs no answers.
+  printf '%s\n' y "Ana Test" ana@test.invalid "" "" ana-test-only-1 \
+                y "Bob Test" bob@test.invalid "" later \
+                n panel-test-only-1 |
+    vm_ssh "$vm" 'sudo lunchbox handover --folder /mnt/offsite' > "$RUN/$vm-handover.log" 2>&1 || tail -30 "$RUN/$vm-handover.log"
+  check "handover finished" grep -q "handover: done" "$RUN/$vm-handover.log"
+  check "Ana signs in to Immich and Nextcloud" ana_signs_in "$vm"
+  pw=$(sed -n 's/^ *One-off password for Bob Test: //p' "$RUN/$vm-handover.log")
+  check "Bob's one-off password works" bob_signs_in "$vm" "$pw"
+  check "the backup is set up; its first upload read back" grep -q "read back correctly" "$RUN/$vm-handover.log"
+  check "the sheet printed: addresses, Ana, the panel" sheet_printed "$RUN/$vm-handover.log"
+  check "the sheet kept on the box holds no passwords" vm_ssh "$vm" "
+    sudo test -s /etc/lunchbox/handover-sheet.txt && ! sudo grep -qE 'ana-test-only|panel-test-only|$pw' /etc/lunchbox/handover-sheet.txt"
+  check "no family or panel password written down anywhere" vm_ssh "$vm" '! sudo grep -rqE "ana-test-only|panel-test-only" /etc /var/lib/lunchbox 2>/dev/null'
+  check "running handover again asks nothing" handover_again_asks_nothing "$vm"
+
+  say "the support panel"
+  check "a wrong password is refused" panel_refuses_wrong "$vm"
+  P=login panel "$vm" -o /dev/null -d password=panel-test-only-1 >/dev/null
+  check "signed in: every app working, Ana listed, support on" panel_home_ok "$vm"
+  t=$(panel_csrf "$vm")
+  P=support panel "$vm" -o /dev/null -d "csrf=$t" -d to=off >/dev/null
+  check "turning support off in the panel turns it off" vm_ssh "$vm" 'sudo lunchbox support status | grep -qx "support: off"'
+  check "  …and Matt's key no longer logs in" support_shut "$vm"
+  P=support panel "$vm" -o /dev/null -d "csrf=$t" -d to=on >/dev/null
+  check "on again from the panel" as_support "$vm"
+  P=family/add panel "$vm" -o /dev/null -d "csrf=$t" --data-urlencode "'name=Cara Test'" -d email=cara@test.invalid -d username=cara \
+    -d password=cara-test-only-1 -d password2=cara-test-only-1 >/dev/null
+  check "a family member added in the panel signs in" can_login "$vm" nextcloud cara cara-test-only-1
+  check "install afterwards changes nothing" install_unchanged "$vm"
+}
+
 case ${1:-} in
   install) shift; scenario_install "$@" || true ;;
   tailscale) scenario_tailscale || true ;;
@@ -747,8 +821,9 @@ case ${1:-} in
   isolation) scenario_isolation || true ;;
   import)  scenario_import || true ;;
   support) scenario_support || true ;;
+  handover) scenario_handover || true ;;
   check)   check_box "$2" ;;   # the checks alone, on a VM that's already installed (for development)
-  *) sed -n '2,16s/^# \{0,1\}//p' "$0"; exit 2 ;;
+  *) sed -n '2,17s/^# \{0,1\}//p' "$0"; exit 2 ;;
 esac
 say "$PASS passed, $FAIL failed (logs in $RUN)"
 (( FAIL == 0 ))
