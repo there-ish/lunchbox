@@ -7,6 +7,8 @@
 #   tests/vm/run.sh update           install release 1, then every failure case and the real update
 #   tests/vm/run.sh backup           back up a box, lose it, restore onto a fresh one
 #   tests/vm/run.sh extras           EXTRAS in box.env, enable, update, disable, enable again, delete
+#   tests/vm/run.sh isolation        own apps held to their caps; an isolated VM reaches the internet only
+#   tests/vm/run.sh import           a guides-built server's HDD taken over by Lunchbox, then undone
 #   tests/vm/run.sh tailscale        install joining a real tailnet; apps over HTTPS (manual: needs a key)
 #   tests/vm/run.sh check <vm>       just the checks, on a test VM that's already installed
 #
@@ -38,13 +40,15 @@ check() { # <description> <command…>: one test result
 }
 
 # A test key pair, and the test release's manifest signed with it. Never the real key (§10).
+# Each step is checked by hand: scenarios run as `scenario_x || true`, where set -e is off.
 make_release() {
   rm -rf "$RUN"
   mkdir -p "$RUN"
-  minisign -G -W -p "$RUN/test.pub" -s "$RUN/test.key" >/dev/null
-  tools/make-manifest.sh tests/vm/release-1.spec.json > "$RUN/stable.json" 2>"$RUN/make-manifest.log"
-  minisign -S -s "$RUN/test.key" -m "$RUN/stable.json" -x "$RUN/stable.json.minisig" >/dev/null
-  tar -cf "$RUN/lunchbox.tar" --exclude-vcs --exclude=./spike --exclude=./tests -C "$REPO" .
+  minisign -G -W -p "$RUN/test.pub" -s "$RUN/test.key" >/dev/null || return 1
+  tools/make-manifest.sh tests/vm/release-1.spec.json > "$RUN/stable.json" 2>"$RUN/make-manifest.log" ||
+    { echo "  FAIL  make the test release:"; cat "$RUN/make-manifest.log"; FAIL=$((FAIL + 1)); return 1; }
+  minisign -S -s "$RUN/test.key" -m "$RUN/stable.json" -x "$RUN/stable.json.minisig" >/dev/null || return 1
+  tar -cf "$RUN/lunchbox.tar" --exclude-vcs --exclude=./spike --exclude=./tests -C "$REPO" . || return 1
 }
 
 # install_box <vm> [box.env lines]: copies the release in and runs lunchbox install with a test box.env.
@@ -119,7 +123,7 @@ check_box() {
 scenario_install() {
   local twice=${1:-} vm=lunchbox-test-1 fp1 fp2
   vm_prepare
-  make_release
+  make_release || return 1
   say "fresh VM: $vm"
   VMS+=("$vm")
   vm_up "$vm" 2231
@@ -160,7 +164,7 @@ scenario_tailscale() {
   local vm=lunchbox-test-ts key=${LB_TEST_TS_KEY:-$HOME/.config/lunchbox/spike-authkey} name i
   [[ -s $key ]] || { echo "no Tailscale key at $key"; FAIL=$((FAIL + 1)); return 1; }
   vm_prepare
-  make_release
+  make_release || return 1
   say "fresh VM: $vm"
   VMS+=("$vm")
   vm_up "$vm" 2233
@@ -226,7 +230,7 @@ fingerprint_of() { vm_ssh "$1" 'sudo lunchbox status --fingerprint'; }
 scenario_update() {
   local vm=lunchbox-test-up fp r i
   vm_prepare
-  make_release
+  make_release || return 1
   tools/make-manifest.sh tests/vm/release-2.spec.json > "$RUN/release-2.json" 2>>"$RUN/make-manifest.log"
   say "fresh VM: $vm, installed at release 1 (Immich v3.4.3, Homepage v2.9.1)"
   VMS+=("$vm")
@@ -325,7 +329,7 @@ last_ping() { tail -1 "$RUN/pings.jsonl" 2>/dev/null; }
 scenario_backup() {
   local a=lunchbox-test-bk1 b=lunchbox-test-bk2 share=$LB_TEST_WORK/offsite p1 p2 env
   vm_prepare
-  make_release
+  make_release || return 1
   rm -rf "$share"; mkdir -p "$share"
   ping_up "$RUN/pings.jsonl" 8765
   env=$'DOMAIN=lunchbox-test.invalid\nTAILSCALE=off\nBOX_ID=lb-test\nREPORT_URL=http://10.0.2.2:8765/ping/lb-test'
@@ -336,6 +340,9 @@ scenario_backup() {
   install_box "$a" "$env" || { FAIL=$((FAIL + 1)); return 1; }
   vm_copy "$a" tests/vm/box-data.sh /tmp/box-data.sh
   vm_ssh "$a" 'sudo install -m 700 /tmp/box-data.sh /root/box-data.sh && sudo /root/box-data.sh seed'
+  # An own app with backup on (DESIGN.md §2, level 2): it comes back on restore, with its slice.
+  vm_ssh "$a" 'sudo lunchbox apps add tiny --cpus 1 --memory 128M && sudo lunchbox apps backup tiny on &&
+    echo kept | sudo tee /srv/apps/tiny/notes.txt >/dev/null && sudo chmod 600 /srv/apps/tiny/notes.txt' > "$RUN/$a-ownapp.log" 2>&1
   vm_mount_offsite "$a"
 
   say "the heartbeat, before backup is set up"
@@ -385,6 +392,9 @@ scenario_backup() {
   vm_copy "$b" tests/vm/box-data.sh /tmp/box-data.sh
   vm_ssh "$b" 'sudo install -m 700 /tmp/box-data.sh /root/box-data.sh && sudo tar -C /root -xf /tmp/test-data.tar'
   check "every app healthy" vm_ssh "$b" 'sudo lunchbox health'
+  check "the own app back, with its slice" vm_ssh "$b" '
+    [[ $(sudo cat /srv/apps/tiny/notes.txt) == kept && $(sudo stat -c %a /srv/apps/tiny/notes.txt) == 600 ]] &&
+    [[ $(systemctl show -P MemoryMax apps-tiny.slice) == $((128 * 1024 * 1024)) ]]'
   check "every photo and file back, byte for byte, the family's logins working" data_ok "$b"
   check "Immich counts the 20 photos" vm_ssh "$b" '[[ $(curl -fs -H "x-api-key: $(sudo cat /etc/lunchbox/secrets/immich-api-key)" http://127.0.0.1:2283/api/server/statistics | jq .photos) == 20 ]]'
   check "install afterwards changes nothing" install_unchanged "$b"
@@ -406,7 +416,7 @@ scenario_backup() {
 scenario_extras() {
   local vm=lunchbox-test-ex fp
   vm_prepare
-  make_release
+  make_release || return 1
   tools/make-manifest.sh tests/vm/release-2.spec.json > "$RUN/release-2.json" 2>>"$RUN/make-manifest.log"
   say "fresh VM: $vm, installed at release 1 with EXTRAS=navidrome in box.env"
   VMS+=("$vm")
@@ -464,14 +474,178 @@ w.writeframes(bytes(16000)); w.close()"'
   check "install afterwards changes nothing" install_unchanged "$vm"
 }
 
+
+# --- own apps and isolated VMs (DESIGN.md §2 and §10, "VM: isolation") ------------------------------
+
+scenario_isolation() {
+  local vm=lunchbox-test-iso
+  vm_prepare
+  make_release || return 1
+  say "fresh VM: $vm"
+  VMS+=("$vm")
+  vm_up "$vm" 2238
+  install_box "$vm" || { FAIL=$((FAIL + 1)); return 1; }
+  check "apps.slice and vms.slice capped" vm_ssh "$vm" '
+    [[ $(systemctl show -P MemoryMax apps.slice) =~ ^[0-9]+$ && $(systemctl show -P MemoryMax vms.slice) =~ ^[0-9]+$ ]]'
+
+  say "an own app that eats memory"
+  vm_ssh "$vm" 'sudo lunchbox apps add hog --cpus 1 --memory 256M' > "$RUN/$vm-apps.log" 2>&1 || tail -5 "$RUN/$vm-apps.log"
+  vm_ssh "$vm" 'sudo tee -a /srv/apps/hog/compose.yml >/dev/null <<EOF
+  hog:
+    <<: *own
+    image: docker.io/library/alpine:3
+    command: ["sh", "-c", "sleep 5; head -c 4000m /dev/zero | tail"]
+EOF
+sudo docker compose -f /srv/apps/hog/compose.yml up -d --quiet-pull' >> "$RUN/$vm-apps.log" 2>&1
+  sleep 60
+  check "its memory capped: killed inside its own slice" vm_ssh "$vm" '
+    [[ $(cat /sys/fs/cgroup/apps.slice/apps-hog.slice/memory.events | awk "\$1 == \"oom_kill\" {print \$2}") -ge 1 ]]'
+  check "nothing of the family apps killed" vm_ssh "$vm" '
+    [[ $(awk "\$1 == \"oom_kill\" {print \$2}" /sys/fs/cgroup/lunchbox.slice/memory.events) == 0 ]]'
+  check "every app healthy" vm_ssh "$vm" 'sudo lunchbox health'
+  check "lunchbox apps list shows it" vm_ssh "$vm" 'sudo lunchbox apps list | grep -qE "^hog +1 +256M"'
+
+  say "an own app that burns every CPU it can"
+  vm_ssh "$vm" 'sudo lunchbox apps add burn --cpus 1 --memory 128M
+sudo tee -a /srv/apps/burn/compose.yml >/dev/null <<EOF
+  burn:
+    <<: *own
+    image: docker.io/library/alpine:3
+    command: ["sh", "-c", "for i in 1 2 3 4 5 6 7 8; do yes >/dev/null & done; wait"]
+EOF
+sudo docker compose -f /srv/apps/burn/compose.yml up -d --quiet-pull' >> "$RUN/$vm-apps.log" 2>&1
+  sleep 20
+  check "held to the last core" vm_ssh "$vm" '
+    [[ $(cat /sys/fs/cgroup/apps.slice/apps-burn.slice/cpuset.cpus.effective) == $(( $(nproc) - 1 )) ]]'
+  check "the family apps still answer quickly" vm_ssh "$vm" '
+    for i in 1 2 3 4 5; do curl -fs -m 3 -o /dev/null http://127.0.0.1:2283/api/server/ping || exit 1
+      curl -fs -m 3 -o /dev/null http://127.0.0.1:8080/status.php || exit 1; done'
+
+  say "containers outside Lunchbox"
+  vm_ssh "$vm" 'sudo docker run -d -q --name plain docker.io/library/alpine:3 sleep 3600
+sudo docker run -d -q --name stray --cgroup-parent=system.slice docker.io/library/alpine:3 sleep 3600' >> "$RUN/$vm-apps.log" 2>&1
+  check "a plain docker run lands in apps.slice" vm_ssh "$vm" '
+    grep -q "/apps.slice/" /proc/$(sudo docker inspect -f "{{.State.Pid}}" plain)/cgroup'
+  check "one put outside every cap is reported" vm_ssh "$vm" 'sudo lunchbox status | grep -q "NOT CAPPED.*stray"'
+  vm_ssh "$vm" 'sudo docker rm -f plain stray; sudo docker compose -f /srv/apps/burn/compose.yml down; sudo docker compose -f /srv/apps/hog/compose.yml down' >> "$RUN/$vm-apps.log" 2>&1 || true
+
+  say "an own app backed up"
+  vm_ssh "$vm" 'sudo lunchbox apps backup hog on && echo "#!/bin/sh
+echo dumped > dump.txt" | sudo tee /srv/apps/hog/backup-hook.sh >/dev/null && sudo chmod +x /srv/apps/hog/backup-hook.sh
+sudo bash -c "source /opt/lunchbox/current/lib/ownapps.sh && ownapp_backup_copy /srv/lunchbox/data"' >> "$RUN/$vm-apps.log" 2>&1
+  check "copied, after its hook" vm_ssh "$vm" 'sudo test -s /srv/lunchbox/data/own-apps/hog/dump.txt -a -s /srv/lunchbox/data/own-apps/hog/compose.yml'
+
+  say "an isolated VM"
+  cat > "$RUN/probe.yaml" <<EOF
+#cloud-config
+runcmd:
+  - |
+    t() { c=\$(curl -s -o /dev/null -m 8 -w '%{http_code}' "\$2"); printf 'PROBE %s %s\n' "\$1" "\$c"; }
+    sleep 5
+    {
+    t internet https://deb.debian.org/
+    t host-alias http://10.99.0.2:2283/api/server/ping
+    t host-lan-ip http://HOSTIP:2283/api/server/ping
+    t lan http://10.0.2.2:22/
+    t tailscale http://100.100.100.100/
+    echo PROBE done
+    } | while read -r line; do echo "\$line" > /dev/kmsg; done
+EOF
+  vm_copy "$vm" "$RUN/probe.yaml" /tmp/probe.yaml
+  vm_ssh "$vm" 'sed -i "s/HOSTIP/$(ip -4 route get 1.1.1.1 | sed -nE "s/.* src ([0-9.]+).*/\1/p")/" /tmp/probe.yaml
+    sudo lunchbox vm add demo --cpus 1 --memory 512M --disk 4G --cloud-init /tmp/probe.yaml' > "$RUN/$vm-vm-add.log" 2>&1 || tail -20 "$RUN/$vm-vm-add.log"
+  check "running, in vms.slice" vm_ssh "$vm" '[[ $(systemctl is-active lunchbox-vm@demo) == active && $(systemctl show -P Slice lunchbox-vm@demo) == vms.slice ]]'
+  check "its console password shown once" grep -qE "password: +[A-Za-z0-9-]{20,}" "$RUN/$vm-vm-add.log"
+  check "the password not kept on the box" vm_ssh "$vm" '! sudo test -e /var/lib/lunchbox-vm/demo/user-data'
+  vm_ssh "$vm" 'for i in $(seq 120); do sudo grep -q "PROBE done" /var/lib/lunchbox-vm/demo/console.log 2>/dev/null && break; sleep 5; done
+    sudo grep -a PROBE /var/lib/lunchbox-vm/demo/console.log' > "$RUN/$vm-probe.log" 2>&1 || true
+  probe() { grep -aqE "PROBE $1 $2" "$RUN/$vm-probe.log"; }
+  check "the VM reaches the internet" probe internet '(200|30.)'
+  check "but not the box" probe host-alias 000
+  check "nor the box's LAN address" probe host-lan-ip 000
+  check "nor the LAN" probe lan 000
+  check "nor the tailnet" probe tailscale 000
+  check "a login prompt on its console" vm_ssh "$vm" 'for i in $(seq 60); do sudo grep -aq "login:" /var/lib/lunchbox-vm/demo/console.log && exit 0; sleep 5; done; exit 1'
+  check "lunchbox vm list shows it" vm_ssh "$vm" 'sudo lunchbox vm list | grep -qE "^demo +1 +512M +4G +active"'
+  check "stop shuts it down cleanly" vm_ssh "$vm" 'sudo lunchbox vm stop demo && [[ $(systemctl is-active lunchbox-vm@demo) == inactive ]] && sudo grep -aq "reboot: Power down" /var/lib/lunchbox-vm/demo/console.log'
+  check "every app healthy" vm_ssh "$vm" 'sudo lunchbox health'
+  vm_ssh "$vm" 'echo demo | sudo lunchbox vm remove demo --delete-data' >> "$RUN/$vm-vm-add.log" 2>&1 || true
+  check "remove deletes it when asked" vm_ssh "$vm" '! sudo test -e /var/lib/lunchbox-vm/demo'
+}
+
+
+# --- moving a guides-built server onto Lunchbox (DESIGN.md §12 and §10, "VM: import") ------------------
+
+scenario_import() {
+  local a=lunchbox-test-ga b=lunchbox-test-im
+  vm_prepare
+  make_release || return 1
+  img() { jq -r ".apps.$1.images.$2" "$RUN/stable.json"; }
+  say "VM $a: a server built the guides' way, with test data"
+  VMS+=("$a")
+  vm_up "$a" 2239
+  vm_copy "$a" tests/vm/guides-server.sh /tmp/guides-server.sh
+  vm_copy "$a" tests/vm/box-data.sh /tmp/box-data.sh
+  vm_ssh "$a" "sudo install -m 755 /tmp/guides-server.sh /tmp/box-data.sh /root/ &&
+    sudo NC_APP='$(img nextcloud app)' NC_DB='$(img nextcloud db)' NC_REDIS='$(img nextcloud redis)' \
+      IM_SERVER='$(img immich server)' IM_PG='$(img immich postgres)' IM_REDIS='$(img immich redis)' ND='$(img navidrome navidrome)' \
+      /root/guides-server.sh" > "$RUN/$a-build.log" 2>&1 || { tail -30 "$RUN/$a-build.log"; FAIL=$((FAIL + 1)); return 1; }
+  grep -E "^\(|seeded" "$RUN/$a-build.log" | sed 's/^/  /'
+  vm_ssh "$a" 'sudo tar -C /root -cf - test-data' > "$RUN/test-data.tar"
+  vm_ssh "$a" 'sudo poweroff' || true
+  sleep 10
+  mv "$(_vm_dir "$a")/data.qcow2" "$RUN/guides-data.qcow2"
+  vm_down "$a"
+
+  say "VM $b: Lunchbox installed on a fresh SSD, with the guides' HDD"
+  VMS+=("$b")
+  LB_TEST_DATA_DISK=$RUN/guides-data.qcow2 vm_up "$b" 2240
+  install_box "$b" $'DOMAIN=lunchbox-test.invalid\nTAILSCALE=off' || { FAIL=$((FAIL + 1)); return 1; }
+  check "install sees the guides' disk and stops before the apps" grep -q "run lunchbox import --from-guides" "$RUN/$b-install.log"
+  check "the HDD untouched" vm_ssh "$b" '[[ $(stat -c %u /srv/lunchbox/data/photos) == 100000 && $(stat -c %u /srv/lunchbox/data/files) == 100033 ]]'
+  check "no apps started" vm_ssh "$b" '[[ -z $(sudo docker ps -q) ]]'
+
+  say "lunchbox import --from-guides"
+  local start=$SECONDS
+  vm_ssh "$b" 'sudo lunchbox import --from-guides' > "$RUN/$b-import.log" 2>&1 || tail -30 "$RUN/$b-import.log"
+  echo "  import took $(( (SECONDS - start) / 60 )) min $(( (SECONDS - start) % 60 )) s"
+  check "the undo script written" vm_ssh "$b" 'sudo bash -n /srv/lunchbox/data/.lunchbox-import/undo.sh'
+  check "owners back to normal" vm_ssh "$b" '
+    [[ $(stat -c %u /srv/lunchbox/data/photos) == 0 && $(stat -c %u /srv/lunchbox/data/files) == 33 ]] &&
+    ! sudo find /srv/lunchbox/data/photos /srv/lunchbox/data/files -uid +99999 | grep -q .'
+  check "every app healthy, Navidrome too" vm_ssh "$b" 'sudo lunchbox health | grep -qx "navidrome ok" && sudo lunchbox health'
+  vm_ssh "$b" 'sudo tar -C /root -xf -' < "$RUN/test-data.tar"
+  vm_copy "$b" tests/vm/box-data.sh /tmp/box-data.sh
+  vm_ssh "$b" 'sudo install -m 755 /tmp/box-data.sh /root/'
+  check "every photo and file there, byte for byte" vm_ssh "$b" 'sudo /root/box-data.sh verify'
+  check "the guides' Nextcloud users kept" vm_ssh "$b" 'sudo docker exec -u www-data nextcloud php occ user:list | grep -q guides-admin'
+  check "Navidrome's users kept" vm_ssh "$b" '
+    curl -fs -H "Content-Type: application/json" http://127.0.0.1:4533/auth/login -d "{\"username\":\"guides-admin\",\"password\":\"guides-test-only-1\"}" | jq -e .token >/dev/null'
+  check "Lunchbox's Immich key works" vm_ssh "$b" '
+    curl -fs -H "x-api-key: $(sudo cat /etc/lunchbox/secrets/immich-api-key)" http://127.0.0.1:2283/api/server/statistics | jq -e ".photos == 20" >/dev/null'
+  check "the Immich admin's new password shown once" grep -q "now has the password" "$RUN/$b-import.log"
+  check "the old database passwords gone" vm_ssh "$b" '! sudo grep -q guides-test-only /srv/lunchbox/state/apps/nextcloud/html/config/config.php'
+  check "install afterwards changes nothing" install_unchanged "$b"
+  check "an import twice is refused" vm_ssh "$b" '! sudo lunchbox import --from-guides 2>/dev/null'
+
+  say "lunchbox import --undo"
+  vm_ssh "$b" 'sudo lunchbox import --undo' > "$RUN/$b-undo.log" 2>&1 || tail -20 "$RUN/$b-undo.log"
+  check "owners as the guides had them" vm_ssh "$b" '
+    [[ $(stat -c %u /srv/lunchbox/data/photos) == 100000 && $(stat -c %u /srv/lunchbox/data/files) == 100033 ]] &&
+    ! sudo find /srv/lunchbox/data/photos /srv/lunchbox/data/files \( -uid 0 -o -uid 33 \) | grep -q .'
+  check "the apps stopped" vm_ssh "$b" '[[ -z $(sudo docker ps -q --filter label=lunchbox.app) ]]'
+}
+
 case ${1:-} in
   install) shift; scenario_install "$@" || true ;;
   tailscale) scenario_tailscale || true ;;
   update)  scenario_update || true ;;
   backup)  scenario_backup || true ;;
   extras)  scenario_extras || true ;;
+  isolation) scenario_isolation || true ;;
+  import)  scenario_import || true ;;
   check)   check_box "$2" ;;   # the checks alone, on a VM that's already installed (for development)
-  *) sed -n '2,13s/^# \{0,1\}//p' "$0"; exit 2 ;;
+  *) sed -n '2,15s/^# \{0,1\}//p' "$0"; exit 2 ;;
 esac
 say "$PASS passed, $FAIL failed (logs in $RUN)"
 (( FAIL == 0 ))

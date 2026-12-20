@@ -54,6 +54,17 @@ heartbeat_problems() {
     pct=$(df --output=pcent "$d" 2>/dev/null | tail -1 | tr -dc 0-9)
     [[ -z $pct ]] || (( pct <= 90 )) || echo "disk: $d is ${pct}% full"
   done
+
+  # The family apps short of memory: over the last five minutes, all their tasks stalled on memory
+  # for more than 5% of the time (DESIGN.md §2).
+  pct=$(sed -nE 's/^full avg10=[0-9.]+ avg60=[0-9.]+ avg300=([0-9]+).*/\1/p' "${HEARTBEAT_CGROUP:-/sys/fs/cgroup}/lunchbox.slice/memory.pressure" 2>/dev/null || true)
+  [[ -z $pct ]] || (( pct <= 5 )) || echo "memory: the family apps are short of memory (stalled ${pct}% of the last 5 minutes)"
+  if declare -F ownapp_uncapped >/dev/null; then
+    u=$(ownapp_uncapped | paste -sd' ')
+    [[ -z $u ]] || echo "own apps: containers outside every cap: $u"
+  fi
+  u=$(systemctl list-units --failed --plain --no-legend 'lunchbox-vm@*' 2>/dev/null | awk '{print $1}' | paste -sd' ')
+  [[ -z $u ]] || echo "isolated VMs: failed: $u"
   return 0
 }
 

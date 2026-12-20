@@ -16,6 +16,15 @@
 #   lunchbox enable <extra>                turn on an optional extra: navidrome (music), jellyfin (films)
 #   lunchbox disable <extra> [--delete-data]
 #                                          turn it off; its data is kept unless --delete-data
+#   lunchbox apps add <name> --cpus <n> --memory <8G> [--port <n>] | list | remove <name> [--delete-data]
+#   lunchbox apps backup <name> on|off     own apps, each capped in its own slice (/srv/apps/<name>)
+#   lunchbox vm add <name> --cpus <n> --memory <2G> --disk <20G> [--cloud-init <file>]
+#   lunchbox vm list | start | stop | console <name> | remove <name> [--delete-data]
+#                                          isolated VMs: the internet only, for anything public-facing
+#   lunchbox import --from-guides [--ct <id>] | --undo
+#                                          take over a server built from the Family Cloud guides, on its HDD
+#   lunchbox backup setup --existing <rclone.conf>
+#                                          carry on the guides' B2 backup (same bucket and passwords)
 #   lunchbox status [--fingerprint]        versions and health; --fingerprint prints what every box shares
 #   lunchbox health                        exits 0 if every app is healthy
 #   lunchbox version
@@ -23,7 +32,7 @@ set -euo pipefail
 
 LUNCHBOX_HOME=$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)
 export LUNCHBOX_HOME
-for f in common config manifest system disks compose tailscale journal snapshot update backup heartbeat extras; do
+for f in common config manifest system disks compose tailscale journal snapshot update backup heartbeat extras ownapps vm import; do
   # shellcheck source=/dev/null
   source "$LUNCHBOX_HOME/lib/$f.sh"
 done
@@ -150,6 +159,7 @@ install_record() {
   [[ -f $LUNCHBOX_VAR/last-update-check ]] || now_iso | write_atomic "$LUNCHBOX_VAR/last-update-check"
 }
 
+# shellcheck disable=SC2120  # import calls it with no arguments
 cmd_install() {
   local given=
   while (( $# )); do
@@ -177,6 +187,11 @@ cmd_install() {
   install_self
   if [[ $TAILSCALE != off ]]; then ts_join; fi
   install_domain
+  if guides_disk; then
+    system_units
+    log "the data disk holds a server built from the guides: run lunchbox import --from-guides to bring its apps across (DESIGN.md §12)"
+    return 0
+  fi
   local app
   for app in $(enabled_apps); do install_app "$app"; done
   # shellcheck disable=SC2046
@@ -269,6 +284,7 @@ cmd_backup_setup() {
       --folder) kind=folder bucket=$2; shift 2 ;;
       --bucket) bucket=$2; shift 2 ;;
       --replace) replace=1; shift ;;
+      --existing) kind=existing bucket=$2; shift 2 ;;
       *) die "backup setup: unknown option $1" ;;
     esac
   done
@@ -276,7 +292,14 @@ cmd_backup_setup() {
   if backup_configured && [[ -z $replace ]]; then
     die "backup is already set up. --replace starts again with a new bucket and new passwords (the old backup stays where it is)"
   fi
-  if [[ ${kind:-} == folder ]]; then
+  if [[ ${kind:-} == existing ]]; then
+    [[ -f $bucket ]] || die "no file $bucket"
+    backup_import_conf "$bucket" || exit 1
+    backup_check_access || { rm -f "$BACKUP_CONF"; exit 1; }
+    now_iso | write_atomic "$LUNCHBOX_VAR/backup-setup"
+    log "backup: carrying on the existing backup ($(awk '/^remote *=/{print $3; exit}' "$BACKUP_CONF")); the nightly upload only sends what's new"
+    return 0
+  elif [[ ${kind:-} == folder ]]; then
     storage=folder
     mountpoint -q "$bucket" || findmnt -T "$bucket" -no TARGET | grep -qvx / ||
       die "$bucket isn't on a mounted disk or share"
@@ -340,7 +363,7 @@ cmd_backup() {
 }
 
 cmd_restore() {
-  local s3='' overwrite='' kind=b2 bucket id='' key='' p1 p2 tmp n app
+  local s3='' overwrite='' kind=b2 bucket id='' key='' p1 p2 tmp n app own
   while (( $# )); do
     case $1 in
       --s3) s3=$2 kind=s3; shift 2 ;;
@@ -414,6 +437,8 @@ cmd_restore() {
     install_app "$app" || die "$app didn't come back after the restore"
     _app_hook after_restore "$app" || warn "$app: finishing the restore had problems"
   done
+  own=$(ownapp_restore "$LUNCHBOX_DATA" | paste -sd' ')
+  [[ -z $own ]] || log "restore: own apps back in $LUNCHBOX_OWN_APPS, not started: $own (start each with: sudo docker compose -f $LUNCHBOX_OWN_APPS/<name>/compose.yml up -d)"
   install_record
   # shellcheck disable=SC2046
   if [[ $TAILSCALE != off ]]; then ts_serve $(extras_enabled); fi
@@ -484,6 +509,223 @@ cmd_disable() {
   log "$app's data deleted"
 }
 
+# --- own apps and isolated VMs (DESIGN.md §2, levels 2 and 3) -------------------------------------
+
+cmd_apps() {
+  local sub=${1:-list} name cpus='' mem='' port='' n
+  shift || true
+  case $sub in
+    add)
+      name=${1:-}; shift || true
+      while (( $# )); do
+        case $1 in
+          --cpus) cpus=$2; shift 2 ;;
+          --memory) mem=$2; shift 2 ;;
+          --port) port=$2; shift 2 ;;
+          *) die "apps add: unknown option $1" ;;
+        esac
+      done
+      [[ -n $name && -n $cpus && -n $mem ]] || die "apps add <name> --cpus <n> --memory <8G> [--port <n>]"
+      ownapp_add "$name" "$cpus" "$mem" "$port" || exit 1
+      echo "Its compose file is $LUNCHBOX_OWN_APPS/$name/compose.yml. Start it with: sudo docker compose -f $LUNCHBOX_OWN_APPS/$name/compose.yml up -d" >&2 ;;
+    list)
+      printf '%-20s %-6s %-8s %-10s %-8s %s\n' NAME CPUS MEMORY USING BACKUP CONTAINERS
+      for name in $(ownapp_list_names); do
+        # shellcheck disable=SC1090,SC1091,SC2153
+        ( source "$LUNCHBOX_OWN_APPS/$name/.lunchbox-app"
+          n=$(docker ps -q --filter "label=com.docker.compose.project=$name" 2>/dev/null | wc -l)
+          printf '%-20s %-6s %-8s %-10s %-8s %s running\n' "$name" "$CPUS" "$MEMORY" "$(ownapp_memory_mb "$name") MB" \
+            "$([[ -f $LUNCHBOX_OWN_APPS/$name/.lunchbox-backup ]] && echo on || echo off)" "$n" )
+      done ;;
+    backup)
+      name=${1:-}
+      [[ -f $LUNCHBOX_OWN_APPS/$name/.lunchbox-app ]] || die "no own app $name"
+      case ${2:-} in
+        on) touch "$LUNCHBOX_OWN_APPS/$name/.lunchbox-backup"; log "$name is backed up nightly from now on (with backup-hook.sh first, if it has one)" ;;
+        off) rm -f "$LUNCHBOX_OWN_APPS/$name/.lunchbox-backup"; log "$name is no longer backed up" ;;
+        *) die "apps backup <name> on|off" ;;
+      esac ;;
+    remove)
+      name=${1:-}
+      [[ -f $LUNCHBOX_OWN_APPS/$name/.lunchbox-app ]] || die "no own app $name"
+      (cd "$LUNCHBOX_OWN_APPS/$name" && docker compose down >/dev/null 2>&1) || true
+      rm -f "$LUNCHBOX_SYSTEMD/apps-$name.slice"
+      systemctl daemon-reload
+      if [[ ${2:-} == --delete-data ]]; then
+        echo "This deletes $LUNCHBOX_OWN_APPS/$name and everything in it. Type $name to go ahead:" >&2
+        IFS= read -r n || true
+        [[ $n == "$name" ]] || die "not deleted"
+        rm -rf "${LUNCHBOX_OWN_APPS:?}/$name"
+        log "own app $name deleted"
+      else
+        rm -f "$LUNCHBOX_OWN_APPS/$name/.lunchbox-app" "$LUNCHBOX_OWN_APPS/$name/.lunchbox-backup"
+        log "own app $name stopped and removed from Lunchbox; its folder is kept"
+      fi ;;
+    *) die "apps: add, list, backup or remove" ;;
+  esac
+}
+
+cmd_vm() {
+  local sub=${1:-list} name cpus='' mem='' disk='' extra='' st
+  shift || true
+  case $sub in
+    add)
+      name=${1:-}; shift || true
+      while (( $# )); do
+        case $1 in
+          --cpus) cpus=$2; shift 2 ;;
+          --memory) mem=$2; shift 2 ;;
+          --disk) disk=$2; shift 2 ;;
+          --cloud-init) extra=$2; shift 2 ;;
+          *) die "vm add: unknown option $1" ;;
+        esac
+      done
+      [[ -n $name && -n $cpus && -n $mem && -n $disk ]] || die "vm add <name> --cpus <n> --memory <2G> --disk <20G> [--cloud-init <file>]"
+      vm_add "$name" "$cpus" "$mem" "$disk" "$extra" || exit 1
+      cat >&2 <<EOF
+
+VM $name is starting. Its console: lunchbox vm console $name (Ctrl+] to leave)
+  user:      admin
+  password:  $VM_ADMIN_PASSWORD
+Shown once only: keep it in a password manager. The VM reaches the internet only; to put a website
+in it on the internet, run a Cloudflare Tunnel inside it.
+
+EOF
+      ;;
+    list)
+      printf '%-20s %-6s %-8s %-6s %s\n' NAME CPUS MEMORY DISK STATE
+      for name in $(vm_names); do
+        # shellcheck disable=SC1090,SC1091,SC2153
+        ( source "$(vm_dir "$name")/vm.env"
+          st=$(systemctl is-active "lunchbox-vm@$name" 2>/dev/null || true)
+          printf '%-20s %-6s %-8s %-6s %s\n' "$name" "$VM_CPUS" "${VM_MEMORY_MB}M" "$VM_DISK" "$st" )
+      done ;;
+    start|stop)
+      name=${1:-}; vm_exists "$name" || die "no VM $name"
+      systemctl "$sub" "lunchbox-vm@$name"
+      if [[ $sub == start ]]; then systemctl enable -q "lunchbox-vm@$name"; else systemctl disable -q "lunchbox-vm@$name"; fi
+      log "VM $name: $(systemctl is-active "lunchbox-vm@$name" || true)" ;;
+    console)
+      name=${1:-}; vm_exists "$name" || die "no VM $name"
+      echo "VM $name's console. Press Enter for a login prompt; Ctrl+] to leave." >&2
+      socat -,raw,echo=0,escape=0x1d "UNIX-CONNECT:/run/lunchbox-vm/$name/console.sock" ;;
+    remove)
+      name=${1:-}; vm_exists "$name" || die "no VM $name"
+      if [[ ${2:-} == --delete-data ]]; then
+        echo "This deletes VM $name and its disk. Type $name to go ahead:" >&2
+        IFS= read -r st || true
+        [[ $st == "$name" ]] || die "not deleted"
+        vm_remove "$name" 1
+      else vm_remove "$name" 0; fi ;;
+    *) die "vm: add, list, start, stop, console or remove" ;;
+  esac
+}
+
+# --- import from a guides-built server (DESIGN.md §12) --------------------------------------------
+
+cmd_import() {
+  local from='' undo='' ct=100 dump tmp immich_dump immich_v nc_v want app
+  while (( $# )); do
+    case $1 in
+      --from-guides) from=1; shift ;;
+      --undo) undo=1; shift ;;
+      --ct) ct=$2; shift 2 ;;
+      *) die "import: unknown option $1" ;;
+    esac
+  done
+  config_load || exit 1
+  if [[ -n $undo ]]; then
+    [[ -x $(import_dir)/undo.sh ]] || die "nothing to undo: no $(import_dir)/undo.sh"
+    log "import --undo: stopping the apps, then putting the HDD's owners back as the guides had them"
+    for app in $(enabled_apps); do [[ -d $(app_dir "$app") ]] && { compose "$app" down >/dev/null 2>&1 || true; }; done
+    bash "$(import_dir)/undo.sh"
+    return
+  fi
+  [[ -n $from ]] || die "import --from-guides, or import --undo"
+  guides_disk || die "the data disk doesn't hold a guides server (photos/ owned by $GUIDES_SHIFT), or it's been imported already"
+  [[ -f $LUNCHBOX_MANIFEST ]] || die "run lunchbox install first: on a guides disk it sets up the system and stops before the apps"
+  install_domain 2>/dev/null
+
+  # What's there, and whether it matches the versions this box runs (DESIGN.md §12, step 1: update the
+  # old server to the manifest's versions first).
+  dump=$(import_vzdump "$ct")
+  [[ -n $dump ]] || die "no backup of CT $ct in $LUNCHBOX_DATA/dump/ (Proxmox: Datacenter → Backup → Run now)"
+  read -r immich_dump immich_v < <(import_immich_dump || true) || true
+  [[ -n ${immich_dump:-} ]] || die "no Immich database backup in photos/backups (Immich: Administration → Settings → Backup)"
+  [[ -s $LUNCHBOX_DATA/dbdumps/nextcloud.sql ]] || die "no Nextcloud dump in dbdumps/nextcloud.sql (the guides' nightly dump; run it by hand first)"
+  tail -c 300 "$LUNCHBOX_DATA/dbdumps/nextcloud.sql" | grep -q 'Dump completed' ||
+    die "no complete Nextcloud dump in dbdumps/nextcloud.sql (the guides' nightly dump; run it by hand first)"
+  tmp=$(import_dir)/from-ct
+  rm -rf "$tmp"
+  log "import: reading CT $ct's backup ($(basename "$dump"))"
+  import_extract "$dump" "$tmp" opt/nextcloud/html 'opt/navidrome/data' 'opt/jellyfin/config'
+  [[ -f $tmp/opt/nextcloud/html/config/config.php ]] || die "no Nextcloud in CT $ct's backup (/opt/nextcloud/html)"
+  nc_v=$(import_nc_version "$tmp/opt/nextcloud/html/config/config.php")
+  want=$(manifest_app nextcloud version)
+  [[ $nc_v == "$want" ]] || die "the old server runs Nextcloud $nc_v; this box's manifest has $want. Update the old one to $want first"
+  want=$(manifest_app immich version)
+  [[ $immich_v == "$want" ]] || die "the old server's Immich backup is from ${immich_v:-an unknown version}; this box's manifest has $want. Update the old one to $want and take a new backup"
+  log "import: Nextcloud $nc_v (database dumped $(date -r "$LUNCHBOX_DATA/dbdumps/nextcloud.sql" '+%F %R')), Immich $immich_v (backup of $(date -r "$immich_dump" '+%F %R'))"
+
+  import_write_undo
+  log "import: if you need to go back, $(import_dir)/undo.sh puts the HDD's owners back as they were"
+  import_shift_owners
+
+  log "import: Nextcloud"
+  snapshot_ensure_subvolume nextcloud
+  nextcloud_prepare
+  compose_render nextcloud "$(nextcloud_env)"
+  rsync -a --delete "$tmp/opt/nextcloud/html/" "$(app_dir nextcloud)/html/"
+  chown -R 33:33 "$(app_dir nextcloud)/html"
+  sed -i -E "s/^([[:space:]]*'dbpassword' => ).*/\1'$(secret nextcloud-db)',/" "$(app_dir nextcloud)/html/config/config.php"
+  nextcloud_restore_db "$LUNCHBOX_DATA/dbdumps" || die "nextcloud: loading the database failed"
+  touch "$(app_dir nextcloud)/.lunchbox-installed"
+
+  log "import: Immich"
+  snapshot_ensure_subvolume immich
+  immich_prepare
+  compose_render immich "$(immich_env)"
+  mkdir -p "$tmp/immich"
+  ln -sf "$immich_dump" "$tmp/immich/immich.sql.gz"
+  immich_restore_db "$tmp/immich" || die "immich: loading the database failed"
+  # The dump carries the old server's database password; this box's is its own.
+  docker exec immich_postgres psql -q -U postgres -d postgres -c "ALTER ROLE postgres PASSWORD '$(secret immich-db)'" >/dev/null
+  touch "$(app_dir immich)/.lunchbox-installed"
+
+  if [[ -d $tmp/opt/navidrome/data ]]; then
+    log "import: Navidrome"
+    extras_add navidrome
+    snapshot_ensure_subvolume navidrome
+    mkdir -p "$(app_dir navidrome)/data"
+    rsync -a --delete --exclude /cache "$tmp/opt/navidrome/data/" "$(app_dir navidrome)/data/"
+    chown -R 0:0 "$(app_dir navidrome)/data"
+    touch "$(app_dir navidrome)/.lunchbox-installed"
+  fi
+  if [[ -d $tmp/opt/jellyfin/config ]]; then
+    log "import: Jellyfin"
+    extras_add jellyfin
+    snapshot_ensure_subvolume jellyfin
+    mkdir -p "$(app_dir jellyfin)/config"
+    rsync -a --delete "$tmp/opt/jellyfin/config/" "$(app_dir jellyfin)/config/"
+    chown -R 0:0 "$(app_dir jellyfin)/config"
+    touch "$(app_dir jellyfin)/.lunchbox-installed"
+  fi
+  rm -rf "$tmp"
+  now_iso > "$(import_dir)/imported"
+
+  # Lunchbox's read-only Immich key: made by resetting the admin's password (the supported way in) and
+  # signing in; the new password is shown to the admin once. Then the rest of the install as on any box.
+  compose_up immich || die "immich didn't start with the imported database"
+  wait_for 600 immich_ping || die "immich didn't answer with the imported database"
+  IMMICH_SHOW_RESET=1 immich_new_api_key || die "immich: couldn't make Lunchbox's key"
+  # shellcheck disable=SC2119  # no --manifest: the box's manifest is in place already
+  cmd_install
+  log "import: checking Nextcloud's files against its database (a big library takes a while)"
+  nextcloud_after_restore || warn "nextcloud: the file scan had problems"
+  log "import: done. Photos: $(immich_count 2>/dev/null || echo ?), Nextcloud items: $(nextcloud_count 2>/dev/null || echo ?)."
+  log "import: to carry on the guides' B2 backup: lunchbox backup setup --existing <the guides' rclone.conf>"
+}
+
 cmd_recover() {
   config_load >/dev/null 2>&1 || true
   install_domain 2>/dev/null
@@ -526,6 +768,12 @@ cmd_status() {
   echo "Lunchbox $LUNCHBOX_VERSION, channel ${CHANNEL:-?}, manifest serial $(manifest_last_serial)"
   jq -r '.apps | to_entries[] | "  \(.key) \(.value.version)"' "$LUNCHBOX_VAR/installed.json" 2>/dev/null || true
   cmd_health || true
+  local own vms uncapped
+  own=$(ownapp_list_names | paste -sd' ') vms=$(vm_names | paste -sd' ')
+  [[ -z $own ]] || echo "own apps: $own (lunchbox apps list)"
+  [[ -z $vms ]] || echo "isolated VMs: $vms (lunchbox vm list)"
+  uncapped=$(ownapp_uncapped | paste -sd' ')
+  [[ -z $uncapped ]] || echo "NOT CAPPED (outside every slice, so they could squeeze the family apps): $uncapped"
 }
 
 case ${1:-} in
@@ -537,8 +785,11 @@ case ${1:-} in
   heartbeat) shift; cmd_heartbeat "$@" ;;
   enable)  shift; with_lock cmd_enable "$@" ;;
   disable) shift; with_lock cmd_disable "$@" ;;
+  apps)    shift; cmd_apps "$@" ;;
+  vm)      shift; cmd_vm "$@" ;;
+  import)  shift; with_lock cmd_import "$@" ;;
   status)  shift; cmd_status "$@" ;;
   health)  cmd_health ;;
   version) echo "$LUNCHBOX_VERSION" ;;
-  *) sed -n '3,22s/^# \{0,1\}//p' "$0"; exit 2 ;;
+  *) sed -n '3,31s/^# \{0,1\}//p' "$0"; exit 2 ;;
 esac

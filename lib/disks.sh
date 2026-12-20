@@ -126,6 +126,11 @@ disks_data() {
     _ensure_fstab "UUID=$uuid $LUNCHBOX_DATA $type defaults,noatime,nofail 0 2"
     _ensure_mounted "$LUNCHBOX_DATA" || return 1
   fi
+  # A guides server's disk keeps its owners until lunchbox import has written its undo script.
+  if declare -F guides_disk >/dev/null && guides_disk; then
+    log "$LUNCHBOX_DATA holds a server built from the guides: its folders are left as they are for lunchbox import"
+    return 0
+  fi
   for f in "${DATA_FOLDERS[@]}"; do
     IFS=: read -r name mode owner <<<"$f"
     ensure_dir_owned "$LUNCHBOX_DATA/$name" "$mode" "$owner"

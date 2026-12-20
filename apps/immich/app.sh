@@ -155,12 +155,65 @@ immich_restore_db() {
   [[ -s $1/immich.sql.gz ]] || { warn "immich: no database dump in the backup"; return 1; }
   rm -rf "$dir/postgres"
   disks_nocow "$dir/postgres"
-  compose immich up -d database >/dev/null 2>&1 || return 1
+  # Pulled first, with retries: on a fresh box (a restore, an import) nothing is downloaded yet.
+  compose_pull immich || { warn "immich: couldn't download its images"; return 1; }
+  compose immich up -d database >/dev/null || { warn "immich: its database container didn't start"; return 1; }
   # pg_isready answers during the image's first-start set-up too; wait for that to finish.
   if ! wait_for 300 _immich_db_ready || ! sleep 10 || ! wait_for 120 _immich_db_ready; then
     warn "immich: the new database didn't start"; return 1
   fi
+  # Lunchbox's own dumps are pg_dumpall (they \connect to immich themselves); Immich's own backups, which
+  # an import loads, may be a dump of the immich database alone, which has to be loaded into it.
+  # (Counted, not grep -q: an early exit would make gzip fail under pipefail.)
+  local db=immich n
+  n=$(gzip -dc "$1/immich.sql.gz" | grep -c -E '^\\connect|^CREATE DATABASE') || true
+  (( ${n:-0} > 0 )) && db=postgres
   gzip -dc "$1/immich.sql.gz" |
     sed "s/SELECT pg_catalog.set_config('search_path', '', false);/SELECT pg_catalog.set_config('search_path', 'public, pg_catalog', true);/g" |
-    docker exec -i immich_postgres psql -q -U postgres -d postgres >/dev/null
+    docker exec -i immich_postgres psql -q -U postgres -d "$db" >/dev/null
+  # psql carries on past errors (a dumpall's CREATE ROLE postgres always fails), so check the result.
+  [[ $(docker exec immich_postgres psql -tA -U postgres -d immich -c \
+      "select count(*) from information_schema.tables where table_schema = 'public'") -gt 0 ]] ||
+    { warn "immich: the dump loaded, but the immich database is still empty"; return 1; }
+}
+
+# immich_admin_login: resets the admin's password to one nobody keeps (DESIGN.md §3; as `lunchbox
+# support-login` will) and signs in with it. Prints a session token. immich-admin asks two questions on
+# a terminal: the new password (blank: make one) and whether to sign others out (no).
+# The answers go in on timers, so on a box still busy starting up (just after an import) the CLI can be
+# too slow for them: it's tried again with longer gaps.
+immich_admin_login() {
+  local out pw='' email='' i
+  for i in 1 2 3 4; do
+    out=$( (sleep $((3 * i)); printf '\r'; sleep $((2 * i)); printf 'n\r'; sleep $((10 * i))) |
+           timeout $((60 * i)) script -qec "docker exec -it immich_server immich-admin reset-admin-password" /dev/null 2>&1 |
+           tr -d '\r' | sed -E 's/\x1b\[[0-9;]*[A-Za-z]//g')
+    pw=$(grep -A1 'password has been updated to' <<<"$out" | tail -1 | tr -d '[:space:]')
+    email=$(sed -n 's/^- Email=//p' <<<"$out" | tr -d '[:space:]')
+    [[ -n $pw && -n $email ]] && break
+    pw=''
+  done
+  if [[ -z $pw || -z $email ]]; then
+    # The CLI's output goes in the warning only when it holds no new password.
+    if grep -q 'password has been updated' <<<"$out"; then warn "immich: couldn't reset the admin password"
+    else warn "immich: couldn't reset the admin password; immich-admin said: $(grep -v '^[[:space:]]*at ' <<<"$out" | grep -v '^[[:space:]]*$' | tail -8 | tr '\n' ' ')"; fi
+    return 1
+  fi
+  # On an imported server the admin is a person, not support's account: they get the new password, once
+  # (on the terminal, never in a log). Signed-in phones stay signed in.
+  if [[ -n ${IMMICH_SHOW_RESET:-} ]]; then
+    printf '\nImmich: the admin account %s now has the password\n  %s\nShown once only: sign in with it and change it (Account Settings → Password).\n\n' "$email" "$pw" >&2
+  fi
+  _immich_json POST /auth/login "" "$(jq -nc --arg e "$email" --arg p "$pw" '{email: $e, password: $p}')" | jq -er .accessToken
+}
+
+# immich_new_api_key: Lunchbox's read-only key (Homepage's tile, the item counts), for a database that
+# Lunchbox didn't set up (an import).
+immich_new_api_key() {
+  local token key
+  token=$(immich_admin_login) || return 1
+  key=$(_immich_json POST /api-keys "$token" '{"name": "lunchbox", "permissions": ["server.statistics"]}' | jq -r .secret)
+  _immich_json POST /auth/logout "$token" >/dev/null || true
+  [[ -n $key && $key != null ]] || { warn "immich: couldn't create the API key"; return 1; }
+  secret_set immich-api-key <<<"$key"
 }

@@ -205,7 +205,9 @@ nextcloud_restore_db() {
   [[ -s $1/nextcloud.sql ]] || { warn "nextcloud: no database dump in the backup"; return 1; }
   rm -rf "$dir/db"
   disks_nocow "$dir/db"
-  compose nextcloud up -d db >/dev/null 2>&1 || return 1
+  # Pulled first, with retries: on a fresh box (a restore, an import) nothing is downloaded yet.
+  compose_pull nextcloud || { warn "nextcloud: couldn't download its images"; return 1; }
+  compose nextcloud up -d db >/dev/null || { warn "nextcloud: its database container didn't start"; return 1; }
   wait_for 300 _nc_db_ready || { warn "nextcloud: the new database didn't start"; return 1; }
   docker exec -i -e MYSQL_PWD="$(secret nextcloud-db-root)" nextcloud-db mariadb -u root nextcloud < "$1/nextcloud.sql"
 }

@@ -1,0 +1,46 @@
+# Lunchbox: an isolated VM, level 3 of DESIGN.md §2. Plain QEMU/KVM, locked down: the internet only,
+# fixed resources, nothing shared with the host. Each VM's limits are in a drop-in written by
+# lunchbox vm add (MemoryMax, AllowedCPUs) and its size in /var/lib/lunchbox-vm/<name>/vm.env.
+[Unit]
+Description=Lunchbox isolated VM %i
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Slice=vms.slice
+User=lunchbox-vm
+Group=lunchbox-vm
+SupplementaryGroups=kvm
+EnvironmentFile=/var/lib/lunchbox-vm/%i/vm.env
+RuntimeDirectory=lunchbox-vm/%i
+RuntimeDirectoryMode=0700
+ReadWritePaths=/var/lib/lunchbox-vm/%i
+MemorySwapMax=0
+CPUWeight=20
+IOWeight=20
+# The network: the internet only. Every packet the VM sends leaves through this process (QEMU's
+# user-mode networking, no bridge), so this blocks the VM from the host, the LAN and the tailnet.
+IPAddressDeny=localhost link-local multicast 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 100.64.0.0/10 fc00::/7
+# The QEMU process itself: read-only system, no home folders, /dev/kvm only, no new privileges.
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+NoNewPrivileges=yes
+DeviceAllow=/dev/kvm rw
+DevicePolicy=closed
+ExecStart=/usr/bin/qemu-system-x86_64 -enable-kvm -cpu host -smp ${VM_CPUS} -m ${VM_MEMORY_MB} -name %i \
+  -drive file=/var/lib/lunchbox-vm/%i/disk.qcow2,if=virtio \
+  -drive file=/var/lib/lunchbox-vm/%i/seed.iso,if=virtio,media=cdrom,readonly=on \
+  -nic user,model=virtio-net-pci,net=10.99.0.0/24 \
+  -chardev socket,id=con,path=/run/lunchbox-vm/%i/console.sock,server=on,wait=off,logfile=/var/lib/lunchbox-vm/%i/console.log \
+  -serial chardev:con \
+  -monitor unix:/run/lunchbox-vm/%i/monitor.sock,server=on,wait=off \
+  -display none
+# Shut the guest down cleanly (as if its power button were pressed), then wait for it.
+ExecStop=/bin/sh -c 'echo system_powerdown | socat - UNIX-CONNECT:/run/lunchbox-vm/%i/monitor.sock >/dev/null 2>&1; for i in $(seq 80); do kill -0 $MAINPID 2>/dev/null || exit 0; sleep 1; done'
+TimeoutStopSec=90
+Restart=on-failure
+RestartSec=30
+
+[Install]
+WantedBy=multi-user.target

@@ -178,6 +178,7 @@ backup_prepare() {
     backup_state "$app" || { warn "$app: copying its state failed"; return 1; }
   done
   backup_hostconfig
+  if declare -F ownapp_backup_copy >/dev/null; then ownapp_backup_copy "$LUNCHBOX_DATA" || return 1; fi
   snapshot_prune
 }
 

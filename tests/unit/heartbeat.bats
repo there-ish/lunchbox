@@ -86,3 +86,12 @@ setup() {
   sed -n 1p "$BATS_TEST_TMPDIR/sent" | grep -q ' https://hc-ping.example.invalid/abc$'
   sed -n 2p "$BATS_TEST_TMPDIR/sent" | grep -q ' https://hc-ping.example.invalid/abc/fail$'
 }
+
+@test "the family apps short of memory is a problem; a brief squeeze isn't" {
+  export HEARTBEAT_CGROUP=$BATS_TEST_TMPDIR/cg
+  mkdir -p "$HEARTBEAT_CGROUP/lunchbox.slice"
+  printf 'some avg10=40.00 avg60=20.00 avg300=9.00 total=1\nfull avg10=30.00 avg60=10.00 avg300=4.00 total=1\n' > "$HEARTBEAT_CGROUP/lunchbox.slice/memory.pressure"
+  [[ -z $(heartbeat_problems 0) ]]
+  printf 'some avg10=40.00 avg60=20.00 avg300=19.00 total=1\nfull avg10=30.00 avg60=10.00 avg300=12.50 total=1\n' > "$HEARTBEAT_CGROUP/lunchbox.slice/memory.pressure"
+  [[ $(heartbeat_problems 0) == "memory: the family apps are short of memory (stalled 12% of the last 5 minutes)" ]]
+}

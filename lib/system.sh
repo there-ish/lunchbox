@@ -7,7 +7,7 @@ _LUNCHBOX_SYSTEM=1
 # shellcheck source=lib/common.sh
 source "$(dirname "${BASH_SOURCE[0]}")/common.sh"
 
-LUNCHBOX_PACKAGES=(docker.io docker-cli docker-compose btrfs-progs e2fsprogs jq curl ca-certificates minisign rclone rsync
+LUNCHBOX_PACKAGES=(docker.io docker-cli docker-compose btrfs-progs e2fsprogs jq curl ca-certificates minisign rclone rsync zstd
                    unattended-upgrades apt-listchanges needrestart fwupd python3 gnupg util-linux)
 
 # Refuses to install on anything but what Lunchbox is tested on.
@@ -52,6 +52,7 @@ system_docker() {
 {
   "dns": ["9.9.9.9", "149.112.112.112"],
   "live-restore": true,
+  "cgroup-parent": "apps.slice",
   "log-driver": "local",
   "log-opts": {"max-size": "10m", "max-file": "3"}
 }
@@ -67,7 +68,7 @@ EOF
 # The family apps' slice (DESIGN.md §2, level 1): memory the kernel keeps for them, and first call on
 # the CPU and disk. MemoryMin is 6 GB, or 40% of memory on a box with less than 15 GB.
 system_slice() {
-  local mem_mb min_mb before=$LUNCHBOX_CHANGES
+  local mem_mb min_mb cap_mb before=$LUNCHBOX_CHANGES
   mem_mb=$(( $(awk '/^MemTotal/ {print $2}' /proc/meminfo) / 1024 ))
   min_mb=$(( mem_mb * 40 / 100 ))
   (( min_mb > 6144 )) && min_mb=6144
@@ -80,6 +81,32 @@ Description=Lunchbox family apps
 MemoryMin=${min_mb}M
 CPUWeight=1000
 IOWeight=1000
+EOF
+  # Everything else: own apps (and any container started without a slice of its own, Docker's default
+  # parent) and isolated VMs, each group capped as a whole, with low weights (DESIGN.md §2).
+  cap_mb=$(( mem_mb - min_mb - 1024 ))
+  (( cap_mb >= 1024 )) || cap_mb=1024
+  ensure_file /etc/systemd/system/apps.slice 0644 <<EOF
+# Lunchbox: own apps, together. Written by lunchbox install.
+[Unit]
+Description=Own apps (capped)
+
+[Slice]
+MemoryMax=${cap_mb}M
+MemorySwapMax=0
+CPUWeight=20
+IOWeight=20
+EOF
+  ensure_file /etc/systemd/system/vms.slice 0644 <<EOF
+# Lunchbox: isolated VMs, together. Written by lunchbox install.
+[Unit]
+Description=Isolated VMs (capped)
+
+[Slice]
+MemoryMax=${cap_mb}M
+MemorySwapMax=0
+CPUWeight=20
+IOWeight=20
 EOF
   (( LUNCHBOX_CHANGES == before )) || systemctl daemon-reload
 }

@@ -40,7 +40,8 @@ vm_wait_ssh() { # <name> <seconds>
 }
 
 # vm_up <name> <ssh port>: a fresh VM, booted and reachable over SSH. With LB_TEST_SHARE set, that
-# folder on the laptop is shared into the VM as "offsite" (mount it with vm_mount_offsite).
+# folder on the laptop is shared into the VM as "offsite" (mount it with vm_mount_offsite). With
+# LB_TEST_DATA_DISK set, that qcow2 is moved in as its data disk.
 vm_up() {
   local name=$1 port=$2 dir
   dir=$(_vm_dir "$name")
@@ -49,7 +50,8 @@ vm_up() {
   echo "$port" > "$dir/port"
   qemu-img create -q -f qcow2 -b "$LB_TEST_IMAGE" -F qcow2 "$dir/root.qcow2" 40G
   qemu-img create -q -f qcow2 "$dir/state.qcow2" 20G
-  qemu-img create -q -f qcow2 "$dir/data.qcow2" 30G
+  if [[ -n ${LB_TEST_DATA_DISK:-} ]]; then mv "$LB_TEST_DATA_DISK" "$dir/data.qcow2"   # a disk from an earlier VM
+  else qemu-img create -q -f qcow2 "$dir/data.qcow2" 30G; fi
   cat > "$dir/user-data" <<EOF
 #cloud-config
 hostname: $name

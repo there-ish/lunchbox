@@ -105,6 +105,16 @@ ports (`apps add` refuses them), and backs own apps up only if asked (`lunchbox 
 with an optional `backup-hook.sh` for a database dump). Own apps aren't in Lunchbox's rollback snapshots
 or updates. On a sold box, Matt supports the family apps; own apps are the customer's own.
 
+As built (step 7): Docker's default `cgroup-parent` is `apps.slice` (`daemon.json`), so even a plain
+`docker run` lands under a cap: `apps.slice` holds every own app and `vms.slice` every VM, each capped
+at the box's memory less the family apps' `MemoryMin` and 1 GB for the system. `apps add` takes the
+**last** cores (the family apps' busiest work lands on the first), writes `apps-<name>.slice` with
+`MemoryMax`, `MemorySwapMax=0`, `AllowedCPUs`, `CPUWeight=20` and `IOWeight=20`, and a starter
+`compose.yml` whose services share an `x-own` block (`cgroup_parent`, `oom_score_adj: 1000`). Only a
+container started with some other `--cgroup-parent` escapes, and `lunchbox status` and the heartbeat
+name it. Backed-up own apps are copied nightly to `data/own-apps/<name>/` (after `backup-hook.sh`) and go
+off-site with the rest.
+
 **The honest limit of level 2: memory bandwidth.** An LLM generating text uses all the memory bandwidth it
 can get, and desktop Intel chips like the i7-9700 can't cap that per app (only server chips can). Limiting
 clown-car to some cores reduces it, but while it's generating, the family apps can be somewhat slower;
@@ -134,6 +144,15 @@ libvirt (changed after the spike, §13). It's set up so that:
   `lunchbox vm console demo` uses the serial console over a Unix socket, and the VM's own software
   updates come from inside it (Debian's unattended-upgrades).
 - **It's not in the family's tailnet** and not in Lunchbox's updates, snapshots or B2 backup.
+
+As built (step 7): `vm add` downloads Debian's current cloud image once, checked against Debian's
+published SHA512SUMS, and copies it for each VM. The guest is set up by cloud-init from a seed ISO: an
+`admin` account with a sheet-style password shown once and not kept on the box, Quad9 as its resolver,
+unattended-upgrades, SSH passwords off; `--cloud-init <file>` adds the owner's own cloud-config (its lists
+are appended to these), for setting up a Cloudflare Tunnel, say. Its size is in
+`/var/lib/lunchbox-vm/<name>/vm.env`, its caps (memory plus 384 MB for QEMU, its cores) in a drop-in.
+`vm stop` presses the guest's power button and waits, so the guest shuts down cleanly. The heartbeat
+reports a VM whose service has failed.
 
 **The honest limit of level 3:** a VM shares the physical machine, so the guarantee is as strong as KVM's
 own isolation. That's what cloud providers rely on to separate customers, and escapes are rare and
@@ -772,8 +791,9 @@ lunchbox/
 ├── VERSION                  this release's version
 ├── lib/                     common.sh (logging, ensure_*), config.sh (box.env, secrets), manifest.sh (fetch,
 │                            verify, plan), snapshot.sh (btrfs), journal.sh, system.sh (packages, Docker, slice,
-│                            OS updates), disks.sh, compose.sh (render, pull, up, health), tailscale.sh;
-│                            later report.sh, backup.sh
+│                            OS updates), disks.sh, compose.sh (render, pull, up, health), tailscale.sh,
+│                            update.sh, backup.sh, heartbeat.sh, extras.sh, ownapps.sh (`lunchbox apps`),
+│                            vm.sh (`lunchbox vm`), import.sh (`lunchbox import`)
 ├── apps/
 │   ├── immich/
 │   │   ├── compose/         v2.5.yml, v2.6.yml … (templates; digests filled in from the manifest)
@@ -783,11 +803,10 @@ lunchbox/
 │   ├── nextcloud/           the same, plus occ helpers and pinned app installs
 │   ├── collabora/           compose template, health check (joined to Nextcloud on the `office` network)
 │   ├── homepage/            compose template and config (widgets use read-only keys, as in the guides)
-│   ├── navidrome/  jellyfin/   optional extras: same shape, plus enable.sh and disable.sh
-├── apps-own/               `lunchbox apps` (own apps: starter compose, slices, backup hooks)
-├── vm/                      `lunchbox vm` (isolated VMs: the systemd unit for QEMU, cloud-init seed)
+│   ├── navidrome/  jellyfin/   optional extras: the same shape (enable and disable are in lib/extras.sh)
 ├── panel/                   the support panel (Python standard library only): status, support on/off, release
-├── system/                  systemd units and timers (update, heartbeat, backup, firstboot),
+├── system/                  systemd units and timers (update, heartbeat, backup, firstboot), and
+│                            lunchbox-vm@.service, the locked-down QEMU service for isolated VMs,
 │                            unattended-upgrades config, daemon.json, sysctl, journald limits
 ├── channels/                the signed manifests: canary, pilot and stable, each with its .minisig
 ├── keys/                    minisign public keys (primary and backup). Never secret keys
@@ -835,7 +854,8 @@ QEMU processes and fails if there are any.
 | VM: failure | Before each release | (a) an image digest that doesn't exist → fails in `prepare`, nothing touched. (b) a health check made to fail (a template that breaks the app) → rolled back, data intact, report says so. (c) **power off the VM mid-migration** → on boot, rolled back automatically. (d) a tampered or replayed manifest served → ignored. (e) the disk nearly full → refused in `check` |
 | VM: majors | When a manifest crosses one | Nextcloud N → N+1; an Immich release with a template change or migration hook, run against the seeded data |
 | VM: backup | Before each release | Backup to a **folder on the laptop shared into the VM** (QEMU virtfs) standing in for B2 (the same rclone crypt setup; only the storage line of `rclone.conf` differs), with a stand-in for Healthchecks on the laptop catching the heartbeats. Then the VM is destroyed and `lunchbox restore` runs on a second fresh VM → every photo and file matches byte for byte, logins work, counts match (changed while building step 5: no MinIO container needed) |
-| VM: isolation | Before each release | (a) A memory hog and a CPU burner as own apps → they're capped or killed, the family apps stay healthy and keep their memory. (b) An isolated VM tries to reach the LAN, the host, the host's Tailscale address and the family apps' ports → all blocked; the internet works. (c) An unlabelled own container survives a Lunchbox update and image prune untouched. (d) `lunchbox import` from a guides-style container with seeded data |
+| VM: isolation | Before each release | (a) A memory hog and a CPU burner as own apps → they're capped or killed, the family apps stay healthy and keep their memory. (b) An isolated VM tries to reach the LAN, the host, the host's Tailscale address and the family apps' ports → all blocked; the internet works. (c) A plain `docker run` lands under `apps.slice`; one started outside every cap is reported. (An own app's images are safe from the update's prune by construction: it only removes images named in Lunchbox's own manifests, and never one in use) |
+| VM: import | Before each release | A guides-style server is built in one VM (Nextcloud, Immich and Navidrome as the guides run them, seeded with test data, the nightly dump, Immich's own backup, a `vzdump` of CT 100, shifted owners); its data disk goes into a second VM, where `install` stops before the apps and `lunchbox import --from-guides` brings everything across → healthy, every photo and file byte for byte, the old users and logins kept; then `--undo` puts the owners back |
 | VM: extras | Before each release | Enable each extra on an installed box, update with all of them enabled, disable one and check its data is still there, enable it again |
 | VM: reboot and OS updates | Before each release | Run unattended-upgrades by hand, reboot, everything comes back, the heartbeat shows the reboot |
 | Tailscale | Manual, at the spike and when Tailscale changes | A test tailnet with an ephemeral tagged key: join, `serve`, move the box to a second test tailnet with `logout` / `up`, share it back, SSH over the share |
@@ -938,19 +958,30 @@ are on the HDD; only the SSD changes.
      whole SSD onto a portable HDD (not the data HDD the import changes; it only copies used space, so
      30–60 GB, about half an hour), and verify it. Proxmox's own snapshots don't count: they live on the
      SSD the install wipes.
-     Going back is then: boot a live USB, write the image back to the SSD, run `lunchbox import --undo`
-     (below) on the HDD from the old Proxmox. Slower (an hour or two), but just as complete.
+     Going back is then: boot a live USB, write the image back to the SSD, then from the old Proxmox
+     run the undo script the import left on the HDD (`bash .lunchbox-import/undo.sh`, below). Slower
+     (an hour or two), but just as complete.
 3. **Install from the Lunchbox USB stick** like any box. The installer finds the HDD already has data and
    **never formats a disk that holds a filesystem** unless told to with a typed confirmation, so it mounts
    it as the data disk as it is.
-4. **`lunchbox import --from-guides`** (reversible: it writes down every rename and ownership change on
-   the HDD, and `lunchbox import --undo` puts the folders back as the guides had them): moves the guides' folders into Lunchbox's layout on the same disk
-   (a rename, so it's instant), changes file ownership from the LXC's shifted IDs (100000, 100033) to the
-   normal ones, restores the Immich and Nextcloud databases from the dumps, and takes Nextcloud's
-   `config.php` secrets (`instanceid`, `passwordsalt`, `secret`) out of CT 100's backup. Navidrome comes
-   across the same way. Notes are already Nextcloud files, so they need nothing of their own.
-5. **Same B2 backup, no re-upload:** `lunchbox backup setup --existing` takes the current `rclone.conf`,
-   keeping its bucket path as it is (the guides use `b2:<bucket>/<path>`, where a new Lunchbox box uses
+4. **`lunchbox import --from-guides`** (reversible: before changing anything it writes
+   `.lunchbox-import/undo.sh` on the HDD, plain bash that puts the owners back as the guides had them;
+   `lunchbox import --undo` runs it from the box, and the old Proxmox can run it too). The guides' folders
+   already have Lunchbox's names and the same paths inside the containers, so nothing moves. It checks
+   that CT 100's Nextcloud (from `config.php` in the newest `vzdump` in `dump/`) and the newest Immich
+   database backup in `photos/backups/` (its version is in its name) match the box's manifest, and stops
+   if not. Then it changes ownership from the LXC's shifted IDs (100000, 100033) to the normal ones,
+   takes Nextcloud's code, settings and apps from the `vzdump` with only the database password replaced
+   (so `instanceid`, `passwordsalt` and `secret` carry over and every phone stays signed in), loads
+   `dbdumps/nextcloud.sql` and Immich's backup, resets Immich's admin password (the supported way in, as `support-login` will) to make Lunchbox's
+   read-only key, and shows the new password once on the terminal, since on Matt's server the admin is a
+   person (phones stay signed in; sign in with it and change it), brings Navidrome's and Jellyfin's settings
+   across from the `vzdump` if they were there, and finishes as a normal install, with a Nextcloud file
+   scan. `install` on a guides disk sets up the system and stops before the apps, saying to run the
+   import. Notes are already Nextcloud files, so they need nothing of their own.
+5. **Same B2 backup, no re-upload:** `lunchbox backup setup --existing <rclone.conf>` takes the current
+   `rclone.conf` (its B2 remote and the crypt remote over it, renamed to Lunchbox's `store` and `crypt`),
+   keeping its bucket path and passwords as they are (the guides use `b2:<bucket>/<path>`, where a new Lunchbox box uses
    `<bucket>/lunchbox`).
    Lunchbox's data folders keep the guides' names (`photos`, `files`, `music`, `dbdumps`), so the
    nightly sync carries on where it left off instead of uploading everything again.
