@@ -619,8 +619,8 @@ A tailnet is tied for good to the identity it was created with (the home notes a
 GitHub-login tailnet can't be moved to another login, and renaming that login locks the admin console
 until Tailscale support fixes it). So the support tailnet shouldn't belong to Matt's personal account.
 
-**Decided: a new GitHub organisation, `lunchbox-support`, used only as the support tailnet's identity.** Matt creates and owns
-it; it holds no repos. The Lunchbox repo stays with there-ish, like the other there-ish repos.
+**Decided: a new GitHub organisation, `lunch-lady`, used only as the support tailnet's identity.** The `there-ish` account owns
+it, with a second owner so a lost sign-in can't lock Matt out; it holds no repos. The Lunchbox repo stays with there-ish, like the other there-ish repos.
 
 - **Why a separate org rather than the `there-ish` one:** it can be made today, without waiting for the
   personal account's rename, and the tailnet never depends on what happens to the `there-ish` name.
@@ -918,7 +918,7 @@ memory cap (§2, level 2), instead of CT 102. **The public demo** goes in an iso
 
 ### Still open
 
-- Nothing in the design. The support tailnet's GitHub org is `lunchbox-support`. Waiting on: Matt
+- Nothing in the design. The support tailnet's GitHub org is `lunch-lady`. Waiting on: Matt
   creating it, and the go-ahead to start the spike.
 
 ---
@@ -961,7 +961,7 @@ scripts in `spike/`. The VM was deleted afterwards. The Tailscale part is still 
 
 ### Still to do: Tailscale (needs Matt)
 
-1. Does Tailscale's sign-up offer the `lunchbox-support` GitHub organisation as the tailnet's identity?
+1. Does Tailscale's sign-up offer the `lunch-lady` GitHub organisation as the tailnet's identity?
 2. A tagged, reusable, pre-approved key: a box joins with it as `tag:lunchbox`, with no key expiry.
 3. Handover: the box leaves the support tailnet (`tailscale logout`) and joins a "customer" tailnet with a
    sign-in link, unattended apart from the sign-in.
