@@ -685,7 +685,10 @@ scenario_support() {
   done
   check "her Immich storage label is ana, and she isn't an admin" vm_ssh "$vm" '
     sudo /root/accounts.sh immich-user ana@test.invalid | jq -e ".storageLabel == \"ana\" and .isAdmin == false" >/dev/null'
-  check "her password isn't written down anywhere" vm_ssh "$vm" '! sudo grep -rq ana-test-only-1 /etc/lunchbox /var/lib/lunchbox /var/log 2>/dev/null'
+  # Files, and the journal apart from sudo's record of this test's own commands (which carry it).
+  check "her password isn't written down anywhere" vm_ssh "$vm" '
+    ! sudo grep -rq ana-test-only-1 /etc /var/lib/lunchbox 2>/dev/null &&
+    ! sudo journalctl -q --no-pager | grep -v " sudo\[" | grep -q ana-test-only-1'
   vm_ssh "$vm" 'sudo lunchbox family add bob --name "Bob Test" --email bob@test.invalid --later' > "$RUN/$vm-family-later.log" 2>&1 || true
   pw=$(sed -n 's/^One-off password for Bob Test: //p' "$RUN/$vm-family-later.log")
   check "--later: a one-off password, shown once" test -n "$pw"
