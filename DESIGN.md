@@ -959,7 +959,7 @@ scripts in `spike/`. The VM was deleted afterwards. The Tailscale part is still 
 - **Immich's own compose publishes port 2283 on every interface.** Lunchbox's templates bind it to
   `127.0.0.1`, as the guides do; the spike's level-3 control run showed why it matters.
 
-### Tailscale (partly done, 20 Dec 2026)
+### Tailscale (done, 20 Dec 2026)
 
 Script: `spike/tailscale.sh` (Tailscale 1.106.6 from its trixie apt repository).
 
@@ -969,10 +969,12 @@ Script: `spike/tailscale.sh` (Tailscale 1.106.6 from its trixie apt repository).
 2. **Passed.** A key generated with the tag switched on joins the box as `tag:lunchbox` with no key expiry.
    A key made without the tag joins as Matt's user with a 180-day expiry, so `install` must check
    `Self.Tags` after joining and stop if the tag is missing. The tag's owner is `autogroup:admin`.
-3. To do: handover (`tailscale logout`, then `tailscale up --reset` with a sign-in link into a "customer"
-   tailnet).
-4. To do: the "customer" shares the box to the support tailnet; Matt's laptop reaches it there with plain
-   SSH.
+3. **Passed.** Handover: `tailscale logout`, then `tailscale up --reset` prints a sign-in link; signing in
+   as the customer put the box in the customer's tailnet, untagged, with a 180-day key expiry. The customer
+   must disable key expiry, as §7 says.
+4. **Passed.** The customer shares the box (Machines → ⋯ → Share…); Matt accepts the invite into the support
+   tailnet. Matt's laptop, on the support tailnet profile, reached the box with plain SSH over the share.
+   The laptop needs its own profile in the support tailnet (`tailscale login`, then `tailscale switch`).
 
 **Tailscale plan for the support tailnet.** A GitHub-organisation tailnet starts on a 14-day Enterprise
 trial; Matt chose the free Personal plan for now. The Personal plan is for non-commercial use, so before the
