@@ -869,7 +869,7 @@ days. Both checks use the Healthchecks API.
 ## 10. Test plan (VM-based)
 
 This laptop has KVM. Tests use **plain QEMU/KVM** (as the spike did, after libvirt's VM boot-looped), one VM at a time
-(8 cores and 16 GB here; a test VM gets 4 vCPU, 6 GB RAM, a 40 GB "SSD" disk (100 GB for the stick test) and a 60 GB "data" disk,
+(8 cores and 16 GB here; a test VM gets 4 vCPU, 6 GB RAM, a 40 GB "SSD" disk (100 GB for the stick test) and a 60 GB "data" disk (200 GB there),
 UEFI). The packages needed (`qemu-system-x86`, `qemu-utils`, `genisoimage`, `minisign`, `shellcheck`, `bats`,
 `jq`) are installed when building starts.
 
