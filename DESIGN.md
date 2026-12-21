@@ -246,6 +246,9 @@ its data folder: snapshots still work, and write performance is like ext4's.
    `preseed.cfg` and the Lunchbox release tarball added, built by `installer/build-iso.sh`. Partitioning,
    user, SSH keys, locale and timezone are preseeded. `late_command` copies Lunchbox in and enables a
    one-time `lunchbox-firstboot.service`, which runs `lunchbox install` on first boot with network.
+   (As built: the SSD gets EFI, a 40 GB root, 4 GB swap and the rest as the `lunchbox-state` partition,
+   so it must be 60 GB or more; support's SSH keys work from the first boot, before `lunchbox install`
+   has run, so a box whose first boot fails can still be reached.)
    **The USB stick is the same for every box** (decided): nothing on it is per-box. Plug in, power on,
    walk away. The box installs, joins the support tailnet with the stick's key (below) as
    `lunchbox-new-<serial number>`, and waits. Then, from the laptop, `tools/new-box.sh <that name>` gives
@@ -866,7 +869,7 @@ days. Both checks use the Healthchecks API.
 ## 10. Test plan (VM-based)
 
 This laptop has KVM. Tests use **plain QEMU/KVM** (as the spike did, after libvirt's VM boot-looped), one VM at a time
-(8 cores and 16 GB here; a test VM gets 4 vCPU, 6 GB RAM, a 40 GB "SSD" disk and a 60 GB "data" disk,
+(8 cores and 16 GB here; a test VM gets 4 vCPU, 6 GB RAM, a 40 GB "SSD" disk (100 GB for the stick test) and a 60 GB "data" disk,
 UEFI). The packages needed (`qemu-system-x86`, `qemu-utils`, `genisoimage`, `minisign`, `shellcheck`, `bats`,
 `jq`) are installed when building starts.
 

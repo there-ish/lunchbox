@@ -10,12 +10,20 @@ log() { echo "lunchbox: $*"; logger -t lunchbox "$*" 2>/dev/null || true; }
 ssd=$(cat /tmp/lunchbox-system-disk)
 data=$(cat /tmp/lunchbox-data-disk)
 
-# App state: the rest of the SSD, one partition named lunchbox-state. lunchbox install formats it (Btrfs).
-in-target sgdisk -n 0:0:0 -t 0:8300 -c 0:lunchbox-state "$ssd"
+# App state: the last partition of the recipe (the rest of the SSD, unformatted), named lunchbox-state.
+# lunchbox install formats it (Btrfs). It's the highest-numbered partition on the SSD, and nothing is
+# mounted from it; if partman didn't make it, it's made in the free space. (chroot, not in-target:
+# in-target sends output to the installer's log.)
+n=$(chroot $T sgdisk -p "$ssd" | awk '$1 ~ /^[0-9]+$/ {n = $1} END {print n}')
+case $ssd in *nvme*|*mmcblk*) last=${ssd}p$n ;; *) last=$ssd$n ;; esac
+if [ -n "$n" ] && ! grep -q "^$last " /proc/mounts && ! grep -q "^$last " /proc/swaps; then
+  in-target sgdisk -t "$n:8300" -c "$n:lunchbox-state" "$ssd"
+else
+  in-target sgdisk -n 0:0:0 -t 0:8300 -c 0:lunchbox-state "$ssd"
+fi
 in-target partx -u "$ssd" 2>/dev/null || true
-# The space it covers may hold an old filesystem or LVM signature (a disk used before, such as a
-# Proxmox SSD), which lunchbox install would refuse to format over. Only this new partition is wiped.
-# (chroot, not in-target: in-target sends output to the installer's log.)
+# It may hold an old filesystem or LVM signature (a disk used before, such as a Proxmox SSD), which
+# lunchbox install would refuse to format over. Only this partition is wiped.
 n=$(chroot $T sgdisk -p "$ssd" | awk '$NF == "lunchbox-state" {print $1}')
 case $ssd in *nvme*|*mmcblk*) part=${ssd}p$n ;; *) part=$ssd$n ;; esac
 if [ -b "$part" ]; then in-target wipefs -a -q "$part" || true; fi
@@ -37,6 +45,9 @@ if [ -s $S/tailscale-authkey ]; then
 fi
 cp $S/support-keys $T/etc/lunchbox/support-keys
 chmod 644 $T/etc/lunchbox/support-keys
+# Support's keys work from the first boot, with Lunchbox's own SSH settings (keys only, no root), so a
+# box whose first-boot install fails can still be reached and fixed.
+chroot $T bash -c 'source /root/lunchbox-src/lib/support.sh && support_sshd'
 # A test stick carries its own manifest and public key (never the real ones' secret halves).
 for f in manifest.json manifest.json.minisig test.pub; do
   [ -f $S/$f ] && cp $S/$f $T/etc/lunchbox/$f

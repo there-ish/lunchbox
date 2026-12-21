@@ -852,6 +852,8 @@ scenario_stick() {
   check "the first-boot install finished" wait_until 5400 stick_firstboot_done "$vm"
   echo "  install to the end of first boot took $(( (SECONDS - start) / 60 )) min"
   stick_ssh "$vm" 'sudo cat /var/log/lunchbox-firstboot.log' > "$RUN/$vm-firstboot.log" 2>&1 || true
+  # The installer and first boot write to the serial console; kept, as the VM's folder isn't.
+  cp "$(_vm_dir "$vm")/console.log" "$RUN/$vm-console.log" 2>/dev/null || true
   check "every app healthy" stick_ssh "$vm" 'sudo lunchbox health'
   check "the system on the smaller disk (the SSD), app state in its own Btrfs partition there" stick_ssh "$vm" '
     root=$(lsblk -no PKNAME "$(findmnt -no SOURCE /)"); st=$(readlink -f /dev/disk/by-partlabel/lunchbox-state)

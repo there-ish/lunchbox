@@ -110,7 +110,7 @@ ping_up() {
 }
 ping_down() { [[ -f $1.pid ]] && kill "$(cat "$1.pid")" 2>/dev/null; rm -f "$1.pid"; }
 
-# vm_up_stick <name> <ssh port> <iso>: a fresh, empty UEFI machine like a box (a 40 GB "SSD" and a 60 GB
+# vm_up_stick <name> <ssh port> <iso>: a fresh, empty UEFI machine like a box (a 100 GB "SSD" and a 60 GB
 # "HDD", no cloud image), booting the installer ISO. It installs itself; nothing waits for it here.
 # Reached afterwards as the lunchbox user with the test key (the stick carries its public half).
 vm_up_stick() {
@@ -119,7 +119,7 @@ vm_up_stick() {
   rm -rf "$dir"
   mkdir -p "$dir"
   echo "$port" > "$dir/port"
-  qemu-img create -q -f qcow2 "$dir/ssd.qcow2" 40G
+  qemu-img create -q -f qcow2 "$dir/ssd.qcow2" 100G
   qemu-img create -q -f qcow2 "$dir/hdd.qcow2" 60G
   cp /usr/share/OVMF/OVMF_VARS_4M.fd "$dir/vars.fd"
   qemu-system-x86_64 -enable-kvm -cpu host -smp 4 -m "${LB_TEST_MEM:-7168}" -name "$name" \

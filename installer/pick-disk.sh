@@ -38,6 +38,8 @@ count=$(printf '%s' "$list" | grep -c .)
 ssd=$(printf '%s' "$list" | awk '$1 == 0' | sort -k2,2n | head -1 | awk '{print $3}')
 [ -n "$ssd" ] || ssd=$(printf '%s' "$list" | sort -k2,2n | head -1 | awk '{print $3}')
 data=$(printf '%s' "$list" | awk -v s="$ssd" '$3 != s' | sort -k2,2n | tail -1 | awk '{print $3}')
+# 40 GB root, 4 GB swap, and room for app state (preseed.cfg).
+[ "$(cat "/sys/block/$ssd/size")" -ge 117000000 ] || fail "the system disk (/dev/$ssd) is under 60 GB: Lunchbox needs a bigger SSD"
 
 # A stable name for the data disk, for box.env.
 data_id=""
