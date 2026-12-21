@@ -818,7 +818,8 @@ lunchbox/
 ├── README.md                What it is, DIY install, verify-then-run commands
 ├── DESIGN.md                This file
 ├── LICENSE                  GPL-3.0
-├── CLAUDE.md                Working rules for this repo
+├── AGENTS.md                Working rules for this repo (for any coding agent)
+├── CLAUDE.md                One line, @AGENTS.md, for Claude Code
 ├── bin/lunchbox             The one entry point (install, update, status, handover, backup, restore, rollback, report, selftest)
 ├── VERSION                  this release's version
 ├── lib/                     common.sh (logging, ensure_*), config.sh (box.env, secrets), manifest.sh (fetch,
