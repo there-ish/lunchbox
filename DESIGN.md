@@ -953,12 +953,13 @@ server on the host. A test VM is given that public key, never the real one.
    passed on 21 Dec 2026. The import test found that Immich's own backups dump the one database, so they're
    loaded into `immich`, not `postgres`).
 8. Installer ISO, handover, support panel and `release`, `tools/` (make, sign, promote, new-box).
-   (In progress, 21 Dec 2026. Built, with unit tests: family members, `admin-login`, the support switch,
-   `release`, `handover`, the panel, `lunchbox set`; the stick (`installer/build-iso.sh`, `preseed.cfg`,
-   `pick-disk.sh`, `late.sh`, the first-boot service); `tools/keygen.sh`, `sign.sh`, `promote.sh`,
-   `make-release.sh` and `new-box.sh`. VM scenarios `support`, `handover` and `stick` (an empty UEFI
-   machine installed from the built ISO, untouched) to run. The real signing keys aren't made yet: Matt
-   runs `tools/keygen.sh`.)
+   **Built** (21 Dec 2026): family members, `admin-login`, the support switch, `release`, `handover`, the
+   panel, `lunchbox set`; the stick (`installer/build-iso.sh`, `preseed.cfg`, `pick-disk.sh`, `late.sh`,
+   the first-boot service); `tools/keygen.sh`, `sign.sh`, `promote.sh`, `make-release.sh` and
+   `new-box.sh`. Unit tests (165) pass; VM scenarios `support` (41 checks), `handover` (16) and `stick`
+   (13: an empty UEFI machine installs itself from the built ISO, untouched, in about 16 minutes) pass.
+   Not yet run for real: `make-release.sh` publishing, `new-box.sh` against a real tailnet and
+   Healthchecks. The real signing keys aren't made yet: Matt runs `tools/keygen.sh`.
 9. **Rollout:** move Matt's server onto Lunchbox (the canary; §12); build the brother's OptiPlex and burn
    it in at Matt's on the canary channel; hand it over as the pilot.
 10. **Once the first release is public:** add a note to the start of the Family Cloud guides recommending
