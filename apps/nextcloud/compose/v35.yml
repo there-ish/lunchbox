@@ -30,7 +30,8 @@ services:
     <<: *lunchbox
     image: ${IMG_DB}
     container_name: nextcloud-db
-    command: --transaction-isolation=READ-COMMITTED --log-bin=binlog --binlog-format=ROW
+    # innodb-log-file-size: Nextcloud 35 warns below 128 MB (the default is 96 MB).
+    command: --transaction-isolation=READ-COMMITTED --log-bin=binlog --binlog-format=ROW --innodb-log-file-size=256M
     volumes:
       - ./db:/var/lib/mysql
     environment:
