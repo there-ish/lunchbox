@@ -58,6 +58,12 @@ the versions your server runs now.
       Write it to a USB stick with the *USB Image Writer* (right-click the ISO), or `dd`.
 - [ ] **6. A Clonezilla stick.** Download Clonezilla live (stable, amd64, ISO) from clonezilla.org and
       write it to a second USB stick the same way.
+- [ ] **7. The repo is public.** The box installs from the manifest on the stick, but every night it
+      looks for updates at `raw.githubusercontent.com/<OWNER>/lunchbox/main/channels/canary.json`,
+      which a private repo answers with *not found*. Ask Claude to scan the history for private
+      values first, then GitHub → the repo → *Settings* → *General* → *Change visibility*.
+      **STOP if** `curl -sI https://raw.githubusercontent.com/<OWNER>/lunchbox/main/channels/canary.json`
+      doesn't answer `HTTP/2 200`.
 
 ## Part B: on the old server, checks (no downtime)
 
