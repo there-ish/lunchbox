@@ -1,0 +1,83 @@
+{
+  "schema": 1,
+  "channel": "canary",
+  "serial": 1,
+  "expires_days": 180,
+  "notes": "Canary 1: the home server move (Nextcloud 35.0.4 and Immich v3.4.2, as the old server runs them)",
+  "apps": {
+    "immich": {
+      "version": "v3.4.2",
+      "template": "immich/v3",
+      "images": {
+        "server": "ghcr.io/immich-app/immich-server:v3.4.2",
+        "ml": "ghcr.io/immich-app/immich-machine-learning:v3.4.2",
+        "postgres": "ghcr.io/immich-app/postgres:14-vectorchord0.4.3-pgvectors0.2.0",
+        "redis": "docker.io/valkey/valkey:9.2.2-alpine"
+      },
+      "upgrade_from": [
+        "v3.4.*"
+      ],
+      "migrate_timeout_min": 30
+    },
+    "nextcloud": {
+      "version": "35.0.4",
+      "major": 35,
+      "template": "nextcloud/v35",
+      "images": {
+        "app": "docker.io/library/nextcloud:35.0.4-apache",
+        "db": "docker.io/library/mariadb:11.4.14",
+        "redis": "docker.io/library/redis:7.4.12-alpine"
+      },
+      "upgrade_from": [
+        "34.*",
+        "35.*"
+      ],
+      "nc_apps": {
+        "calendar": "6.7.1",
+        "contacts": "8.10.2",
+        "richdocuments": "12.0.4",
+        "notes": "6.1.2"
+      }
+    },
+    "collabora": {
+      "version": "26.04.7.1.1",
+      "template": "collabora/v26",
+      "images": {
+        "code": "docker.io/collabora/code:26.04.7.1.1"
+      },
+      "upgrade_from": [
+        "26.*"
+      ]
+    },
+    "homepage": {
+      "version": "v2.10.0",
+      "template": "homepage/v2",
+      "images": {
+        "homepage": "ghcr.io/gethomepage/homepage:v2.10.0"
+      },
+      "upgrade_from": [
+        "v2.*"
+      ]
+    },
+    "navidrome": {
+      "version": "0.65.0",
+      "template": "navidrome/v0",
+      "images": {
+        "navidrome": "docker.io/deluan/navidrome:0.65.0"
+      },
+      "upgrade_from": [
+        "0.*"
+      ]
+    },
+    "jellyfin": {
+      "version": "12.4",
+      "template": "jellyfin/v12",
+      "images": {
+        "jellyfin": "docker.io/jellyfin/jellyfin:12.4"
+      },
+      "upgrade_from": [
+        "12.*"
+      ]
+    }
+  }
+}
