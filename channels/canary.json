@@ -1,0 +1,100 @@
+{
+  "schema": 1,
+  "channel": "canary",
+  "serial": 1,
+  "notes": "Canary 1: the home server move (Nextcloud 35.0.4 and Immich v3.4.2, as the old server runs them)",
+  "apps": {
+    "immich": {
+      "version": "v3.4.2",
+      "template": "immich/v3",
+      "images": {
+        "server": "ghcr.io/immich-app/immich-server:v3.4.2@sha256:fc880c1bf665b4aab1e74c15e56ab871225989cd546536e6b77e771869af06bd",
+        "ml": "ghcr.io/immich-app/immich-machine-learning:v3.4.2@sha256:739405742a79bd7447227c553bb62ed5491aa36acf00bc667af7f9c93b6fae91",
+        "postgres": "ghcr.io/immich-app/postgres:14-vectorchord0.4.3-pgvectors0.2.0@sha256:bcf63357191b76a916ae5eb93464d65c07511da41e3bf7a8416db519b40b1c23",
+        "redis": "docker.io/valkey/valkey:9.2.2-alpine@sha256:63acba13b60aa26caba528dd1db935fc635607daf043cd49f76162187059784c"
+      },
+      "upgrade_from": [
+        "v3.4.*"
+      ],
+      "migrate_timeout_min": 30
+    },
+    "nextcloud": {
+      "version": "35.0.4",
+      "major": 35,
+      "template": "nextcloud/v35",
+      "images": {
+        "app": "docker.io/library/nextcloud:35.0.4-apache@sha256:5595ae2387a168ecb18f68deb26bd6d18da38e10da689a1b229cc74a231a40cc",
+        "db": "docker.io/library/mariadb:11.4.14@sha256:a106fece95d9c406df814614fb6c7922df0687a04b38810c794223e12758eca0",
+        "redis": "docker.io/library/redis:7.4.12-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe"
+      },
+      "upgrade_from": [
+        "34.*",
+        "35.*"
+      ],
+      "nc_apps": {
+        "calendar": {
+          "version": "6.7.1",
+          "url": "https://github.com/nextcloud-releases/calendar/releases/download/v6.7.1/calendar-v6.7.1.tar.gz",
+          "sha256": "8fcbbf54ef7a7965e28f090bb2e3605f9f130e5714d1f15c3d85745ddda2fe3c"
+        },
+        "contacts": {
+          "version": "8.10.2",
+          "url": "https://github.com/nextcloud-releases/contacts/releases/download/v8.10.2/contacts-v8.10.2.tar.gz",
+          "sha256": "6f38ac5ab51bcab300def212b9cf71d72cdc99e83282ce928b15f812a7922e0e"
+        },
+        "richdocuments": {
+          "version": "12.0.4",
+          "url": "https://github.com/nextcloud-releases/richdocuments/releases/download/v12.0.4/richdocuments-v12.0.4.tar.gz",
+          "sha256": "27375cd3d7a46c249fd01fc73a2dd1690414809cba4a29ff5767fdd50d607275"
+        },
+        "notes": {
+          "version": "6.1.2",
+          "url": "https://github.com/nextcloud-releases/notes/releases/download/v6.1.2/notes-v6.1.2.tar.gz",
+          "sha256": "f5ecc32c73f2f2ec9fff9e6246aea23a1b426dbd6436d22955d38e849a40ba59"
+        }
+      }
+    },
+    "collabora": {
+      "version": "26.04.7.1.1",
+      "template": "collabora/v26",
+      "images": {
+        "code": "docker.io/collabora/code:26.04.7.1.1@sha256:4bd55e0ce1d019bd491c661136c69eac51d8e2d0b273ce3d3da33f54f2fc798d"
+      },
+      "upgrade_from": [
+        "26.*"
+      ]
+    },
+    "homepage": {
+      "version": "v2.10.0",
+      "template": "homepage/v2",
+      "images": {
+        "homepage": "ghcr.io/gethomepage/homepage:v2.10.0@sha256:4bc3722255a9265326a963ec0897fd4281a3431f7506e0b4f72dd51187f2242f"
+      },
+      "upgrade_from": [
+        "v2.*"
+      ]
+    },
+    "navidrome": {
+      "version": "0.65.0",
+      "template": "navidrome/v0",
+      "images": {
+        "navidrome": "docker.io/deluan/navidrome:0.65.0@sha256:9e53a54af883627d7c4ca54a7a11c804e4b89844544eb715656fa93badce0ce4"
+      },
+      "upgrade_from": [
+        "0.*"
+      ]
+    },
+    "jellyfin": {
+      "version": "12.4",
+      "template": "jellyfin/v12",
+      "images": {
+        "jellyfin": "docker.io/jellyfin/jellyfin:12.4@sha256:fea863d0cd9ec445985d9c75fc6ed64e38a1d2766cf0c250a33d553f4fc1b771"
+      },
+      "upgrade_from": [
+        "12.*"
+      ]
+    }
+  },
+  "released": "2026-12-22T05:53:41Z",
+  "expires": "2027-06-20T05:53:41Z"
+}
