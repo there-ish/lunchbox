@@ -107,6 +107,8 @@ Run these on the Proxmox host (its web console or SSH as root).
       `vzdump-lxc-100-<TODAY>…` file.
       **STOP if** there's no new file, or the task didn't end with *TASK OK*.
 - [ ] **4. Shut down the server.** Plug in the portable HDD and the Clonezilla stick.
+      (No screen or keyboard on the server? Steps 4 and 5 can run by themselves, and can be done
+      ahead of time: see *No screen or keyboard on the server*, after Part G.)
 - [ ] **5. Image the SSD with Clonezilla.** Boot from the Clonezilla stick (the boot menu key: often
       F12, F11 or Esc). Choose: *device-image* → *local_dev* → the **portable** HDD as where images go
       → *Beginner* → *savedisk* → a name like `server-ssd-<DATE>` → **the SSD** (check the model from
@@ -115,7 +117,8 @@ Run these on the Proxmox host (its web console or SSH as root).
       without this image: it's your way back.
 - [ ] **6. Unplug the portable HDD and the Clonezilla stick.** Put the portable HDD somewhere safe.
       Only the server's own two disks may be connected now: the installer picks disks by size.
-- [ ] **7. Install Lunchbox.** Plug in the Lunchbox stick, a network cable, a screen. Boot from the
+- [ ] **7. Install Lunchbox.** (No screen? See *Installing without a screen*, after Part G.)
+      Plug in the Lunchbox stick, a network cable, a screen. Boot from the
       stick. Its menu starts the install by itself after 5 seconds; nothing to type. About 5 minutes,
       then it restarts, then first boot sets the system up (about 10 more minutes) and stops before
       the apps, because it finds your guides data.
@@ -183,7 +186,8 @@ From the laptop, on the same network as the server.
 
 The old server, exactly as it was. About an hour or two.
 
-1. Shut the box down (`sudo poweroff`). Plug in the portable HDD and the Clonezilla stick.
+1. Shut the box down (`sudo poweroff`). Plug in the portable HDD and the Clonezilla stick. (No
+   screen? See *Going back without a screen*, after this part.)
 2. Clonezilla: *device-image* → *local_dev* → the portable HDD → *Beginner* → **restoredisk** →
    `server-ssd-<DATE>` → the SSD. It asks twice before writing; check the model both times.
 3. Unplug them and start the server: it's Proxmox again.
@@ -197,3 +201,95 @@ The old server, exactly as it was. About an hour or two.
    have its name back.
 
 Photos taken since the move are on the HDD: the phones upload what the old server doesn't know about.
+
+---
+
+## No screen or keyboard on the server
+
+For a server that lives somewhere with no room for a screen. Everything here runs over SSH, from the
+laptop or a phone; the only hands-on parts are plugging sticks in and out. Do each step with Claude.
+
+### The one-time boot
+
+From Proxmox (as root), or later from the box (with `sudo`), with the stick plugged in:
+
+```
+lsblk -o NAME,SIZE,FSTYPE,LABEL
+efibootmgr | head -4
+efibootmgr -c -d /dev/<STICK> -p <PART> -L <NAME> -l '\EFI\boot\bootx64.efi'
+efibootmgr -o <BOOT_ORDER_AS_IT_WAS>
+efibootmgr -n <NEW_NUMBER>
+efibootmgr | head -3
+```
+
+- `<STICK>` is the stick's disk (`sdb`, say) and `<PART>` its small `vfat` partition, both from `lsblk`.
+- `-c` adds the stick and also puts it **first** in the boot order: `-o` puts the order back as the
+  second line showed it. Then `-n` boots from it next time only.
+- **STOP if** the last command doesn't show `BootNext: <NEW_NUMBER>` and the old boot order.
+- Some firmware adds its own entry for a stick that was plugged in at power-on (`UEFI: <MAKER>`,
+  after the internal disk). If it's there, use its number with `-n` and skip `-c` and `-o`.
+- Afterwards, remove your entry: `efibootmgr -b <NEW_NUMBER> -B`.
+
+### Clonezilla by itself (Part C, steps 4 and 5)
+
+1. **A self-running Clonezilla stick.** Instead of writing the Clonezilla ISO to the stick as is, copy
+   its files onto a FAT32 stick, and in `boot/grub/grub.cfg` set `timeout` to `5` and add this entry
+   before the first `menuentry`. Its `linux` line is the default entry's, with these values changed:
+
+   ```
+   locales=en_AU.UTF-8 keyboard-layouts=us ocs_prerun1="sleep 15"
+   ocs_prerun2="mount /dev/disk/by-label/<TARGET_LABEL> /home/partimag"
+   ocs_live_run="ocs-sr -q2 -batch -j2 -z9p -i 0 -sfsck -senc -p true savedisk <IMAGE_NAME> <SSD>"
+   ocs_postrun1="cp -r /var/log /home/partimag/<IMAGE_NAME>/live-logs" ocs_postrun2="sync"
+   ocs_postrun3="reboot" ocs_live_batch="yes"
+   ```
+
+   `<TARGET_LABEL>` is the portable HDD's filesystem label, and `<SSD>` the SSD's name, which must
+   not be confused with any other disk (`nvme0n1`, if it's the only NVMe disk). It saves the SSD, checks
+   the image, copies its logs next to the image (the check result isn't saved otherwise) and restarts.
+   **Have Claude test it in a virtual machine first** (a pretend NVMe disk and a pretend target with
+   the same label: about a minute).
+2. **Run it.** Plug the stick and the portable HDD into the server, do the one-time boot, then
+   `pct shutdown 100 && reboot`. When SSH answers again (30 to 60 minutes), it's done: the boot
+   order brings Proxmox back.
+3. **Check it:**
+   ```
+   mount /dev/disk/by-label/<TARGET_LABEL> /mnt
+   grep -h "checked and are restorable" /mnt/<IMAGE_NAME>/live-logs/clonezilla/clonezilla.log
+   umount /mnt
+   ```
+   **STOP if** that line isn't there.
+
+### Taking the image ahead of time
+
+The image can be taken a day or so before the move, as long as nothing changes on the Proxmox host
+in between (no updates, no settings). On the day, do Part C, steps 1 to 3 as usual, then go straight
+to step 6. Going back then also needs step 3's backup: after writing the image back (Part G, step 2),
+and before Part G, step 4, restore CT 100 from it on the Proxmox host:
+
+```
+pct restore 100 /mnt/pve/<STORAGE_NAME>/dump/vzdump-lxc-100-<MOVE_DAY>-<TIME>.tar.zst --force
+```
+
+### Installing without a screen (Part C, step 7)
+
+1. **Before anything else, check the boot order** (`efibootmgr | head -4`): the internal disk must come
+   before any USB entry. Otherwise the server may boot the stick again after the install, and
+   install again.
+2. Plug in the Lunchbox stick; only the server's own two disks may be connected. Do the one-time boot
+   (the Lunchbox stick's boot files are on its small `vfat` partition), then `reboot`. The stick's menu
+   starts the install by itself after 5 seconds.
+3. There's nothing to see: in 15 to 20 minutes the box shows in the router's DHCP list as `lunchbox`
+   (Part D, step 1). Then unplug the stick.
+4. **If it isn't there after 45 minutes**, the installer has stopped with a message on the screen.
+   Ask Claude; seeing it may need a screen after all. If it stopped before the disks were written,
+   switching the server off and on starts Proxmox again.
+
+### Going back without a screen (Part G)
+
+The same idea as the self-running stick, with `restoredisk` instead of `savedisk`:
+`ocs_live_run="ocs-sr -g auto -e1 auto -e2 -r -j2 -k0 -batch -p true restoredisk <IMAGE_NAME> <SSD>"`.
+**Not tested yet: have Claude test it in a virtual machine before using it.** It writes over the SSD
+with no questions, so make it only when it's needed, and wipe the stick straight after. From the box,
+do the one-time boot (`sudo efibootmgr …`) and `sudo reboot`; if the box doesn't start at all, a
+stick plugged in at power-on is usually tried next.
