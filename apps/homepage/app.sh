@@ -53,6 +53,10 @@ EOF
           key: "{{HOMEPAGE_VAR_NEXTCLOUD_TOKEN}}"
 $(homepage_extra_tiles)
 - Admin:
+    - Box status:
+        icon: mdi-server
+        description: Lunchbox health, backups, support
+        href: https://$LB_DOMAIN:8001
     - Collabora:
         icon: mdi-file-document-edit
         description: Documents admin
