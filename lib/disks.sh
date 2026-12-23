@@ -5,6 +5,7 @@
 #                 if it holds no filesystem; an existing Lunchbox pool (label lunchbox-state) is reused.
 #   DATA_DEVICE   the data disk. Formatted (ext4, label lunchbox-data) only if it holds no filesystem;
 #                 a disk that already has one is mounted as it is, so the guides' HDD keeps its data.
+#                 A whole disk with one partition holding a filesystem means that partition.
 # A device with some other filesystem is never formatted unless FORMAT_CONFIRM names it exactly.
 # LUNCHBOX_SINGLE_DISK=1 (DIY only) allows no DATA_DEVICE: data goes in a folder on the system disk.
 
@@ -107,13 +108,37 @@ disks_nocow() {
   fi
 }
 
+# _data_partition <disk>: a data disk with a partition table and exactly one partition holding a
+# filesystem (as Proxmox, the guides' setup or a desktop's disk tool make it) means that partition.
+# Prints its path, the disk's by-id name with -partN when there is one; nothing otherwise.
+_data_partition() {
+  local dev=$1 real p l with_fs=()
+  [[ -z $(_fs_type "$dev") ]] || return 0
+  blkid -p "$dev" 2>/dev/null | grep -q PTTYPE || return 0
+  real=$(readlink -f "$dev")
+  while read -r p; do
+    [[ -n $(_fs_type "$p") ]] && with_fs+=("$p")
+  done < <(lsblk -nrpo NAME,TYPE "$real" | awk '$2 == "part" {print $1}')
+  (( ${#with_fs[@]} == 1 )) || return 0
+  p=${with_fs[0]}
+  for l in "$dev"-part*; do
+    [[ -e $l && $(readlink -f "$l") == "$p" ]] && { echo "$l"; return 0; }
+  done
+  echo "$p"
+}
+
 disks_data() {
-  local dev=${DATA_DEVICE:-} uuid type rc=0 have f name mode owner
+  local dev=${DATA_DEVICE:-} uuid type rc=0 have f name mode owner part
   if [[ -z $dev ]]; then
     [[ ${LUNCHBOX_SINGLE_DISK:-0} == 1 ]] ||
       { warn "set DATA_DEVICE in box.env (or LUNCHBOX_SINGLE_DISK=1 for a one-disk DIY box)"; return 1; }
     ensure_dir "$LUNCHBOX_DATA" 0755
   elif ! mountpoint -q "$LUNCHBOX_DATA"; then
+    part=$(_data_partition "$dev")
+    if [[ -n $part ]]; then
+      log "$dev has one partition with a filesystem: using $part"
+      dev=$part
+    fi
     have=$(_prepare_device "$dev" ext4 lunchbox-data) || rc=$?
     if (( rc == 2 )); then
       # A disk that already has data (the guides' HDD): mounted as it is, never formatted.

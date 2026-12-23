@@ -32,9 +32,11 @@ export DEBIAN_FRONTEND=noninteractive
 apt-get update -q >/dev/null
 apt-get install -y -q docker.io docker-compose zstd curl jq imagemagick >/dev/null
 
-echo "== the HDD"
-mkfs.ext4 -q -L data /dev/vdc
-mkdir -p "$D" && mount /dev/vdc "$D"
+echo "== the HDD, partitioned as Proxmox's disk tool does it (GPT, one ext4 partition)"
+printf 'label: gpt\n,,L\n' | sfdisk -q /dev/vdc
+udevadm settle
+mkfs.ext4 -q -L data /dev/vdc1
+mkdir -p "$D" && mount /dev/vdc1 "$D"
 mkdir -p "$D"/{photos,files,dbdumps,music,media,dump}
 chown 33:33 "$D/files" && chmod 750 "$D/files"
 
