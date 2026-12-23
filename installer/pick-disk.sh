@@ -52,5 +52,23 @@ echo "${data_id:-/dev/$data}" > /tmp/lunchbox-data-disk
 echo "/dev/$ssd" > /tmp/lunchbox-system-disk
 
 logger -t lunchbox "system disk /dev/$ssd, data disk ${data_id:-/dev/$data}" 2>/dev/null
+
+# Old LVM on the system disk (Proxmox lays out its SSD as an LVM thin pool): partman can't delete thin
+# volumes and stops to ask, with nobody there to answer (the canary's install, 23 Dec 2026). The SSD is
+# about to be wiped anyway, so clear it first: switch off every volume group (which changes nothing on
+# disk), then zero the start of each of the SSD's partitions (the LVM label lives there), and the
+# partition tables at the disk's start and end. Nothing on the data disk is written.
+if command -v lvm >/dev/null 2>&1; then
+  lvm vgchange -an >/dev/null 2>&1 || logger -t lunchbox "vgchange -an failed" 2>/dev/null
+fi
+for p in /sys/block/"$ssd"/"$ssd"*; do
+  [ -e "$p/partition" ] || continue
+  dd if=/dev/zero of="/dev/${p##*/}" bs=1M count=1 2>/dev/null
+done
+sectors=$(cat "/sys/block/$ssd/size")
+dd if=/dev/zero of="/dev/$ssd" bs=512 count=2048 2>/dev/null
+dd if=/dev/zero of="/dev/$ssd" bs=512 count=2048 seek=$((sectors - 2048)) 2>/dev/null
+sync
+logger -t lunchbox "cleared old partitions and LVM labels from /dev/$ssd" 2>/dev/null
 debconf-set partman-auto/disk "/dev/$ssd"
 debconf-set grub-installer/bootdev "/dev/$ssd"

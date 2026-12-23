@@ -12,6 +12,7 @@
 #   tests/vm/run.sh support          family members, admin logins, the support switch and release
 #   tests/vm/run.sh handover         handover answered as a family would; the support panel
 #   tests/vm/run.sh stick            build the installer ISO, install a UEFI machine from it, untouched
+#   tests/vm/run.sh stick-proxmox    the same over an SSD laid out as Proxmox lays it out (LVM, thin pool)
 #   tests/vm/run.sh tailscale        install joining a real tailnet; apps over HTTPS (manual: needs a key)
 #   tests/vm/run.sh check <vm>       just the checks, on a test VM that's already installed
 #
@@ -826,10 +827,10 @@ wait_until() {
 }
 stick_firstboot_done() { stick_ssh "$1" '! test -e /var/lib/lunchbox-firstboot/pending'; }
 
-scenario_stick() {
-  local vm=lunchbox-test-st t
-  vm_prepare
-  make_release || return 1
+# build_test_stick: the release, the test manifest and key, the test SSH key as support's; no Tailscale
+# key. Writes $RUN/stick.iso.
+build_test_stick() {
+  local t
   command -v xorriso >/dev/null || { echo "  FAIL  needs xorriso and debian-keyring (sudo apt install xorriso debian-keyring)"; FAIL=$((FAIL + 1)); return 1; }
   t=$RUN/stick
   mkdir -p "$t/lunchbox"
@@ -842,6 +843,13 @@ scenario_stick() {
     --test-manifest "$RUN/stable.json" --test-pubkey "$RUN/test.pub" --box-env "$RUN/stick-box.env" --serial \
     --out "$RUN/stick.iso" > "$RUN/build-iso.log" 2>&1 || { tail -20 "$RUN/build-iso.log"; FAIL=$((FAIL + 1)); return 1; }
   check "the stick built" test -s "$RUN/stick.iso"
+}
+
+scenario_stick() {
+  local vm=lunchbox-test-st
+  vm_prepare
+  make_release || return 1
+  build_test_stick || return 1
 
   say "an empty UEFI machine, two disks, booted from the stick: nobody touches it"
   VMS+=("$vm")
@@ -877,6 +885,48 @@ scenario_stick() {
     [[ $(sudo grep -c "first boot: installing" /var/log/lunchbox-firstboot.log) == 1 ]]'
 }
 
+# The stick over an old Proxmox SSD (Matt's server, 23 Dec 2026): a GPT disk with BIOS boot, an EFI
+# partition and an LVM volume group "pve" holding swap, root and a thin pool with a container's disk.
+scenario_stick_proxmox() {
+  local px=lunchbox-test-px vm=lunchbox-test-sp start
+  vm_prepare
+  make_release || return 1
+  build_test_stick || return 1
+
+  say "VM $px: an SSD laid out as Proxmox lays it out"
+  VMS+=("$px")
+  qemu-img create -q -f qcow2 "$RUN/px-ssd.qcow2" 100G
+  LB_TEST_DATA_DISK=$RUN/px-ssd.qcow2 vm_up "$px" 2244
+  vm_ssh "$px" 'set -e
+    sudo apt-get update -q >/dev/null
+    sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -q lvm2 thin-provisioning-tools dosfstools >/dev/null
+    printf "label: gpt\n,1007K,21686148-6449-6E6F-744E-656564454649\n,1G,U\n,,E6D6D379-F507-44C2-A23C-238F2A3DF928\n" | sudo sfdisk -q /dev/vdc
+    sudo udevadm settle
+    sudo mkfs.vfat -n EFI /dev/vdc2 >/dev/null
+    sudo pvcreate -q /dev/vdc3 && sudo vgcreate -q pve /dev/vdc3
+    sudo lvcreate -q -L 4G -n swap pve && sudo lvcreate -q -L 20G -n root pve
+    sudo lvcreate -q -l 80%FREE -T pve/data
+    sudo lvcreate -q -V 8G -T pve/data -n vm-100-disk-0
+    sudo mkswap -q /dev/pve/swap >/dev/null && sudo mkfs.ext4 -q /dev/pve/root && sudo mkfs.ext4 -q /dev/pve/vm-100-disk-0
+    sudo lvs --noheadings -o lv_name,segtype pve' > "$RUN/$px-build.log" 2>&1 ||
+    { tail -20 "$RUN/$px-build.log"; FAIL=$((FAIL + 1)); return 1; }
+  check "the Proxmox layout made (a thin pool and its disk)" grep -q "vm-100-disk-0 *thin" "$RUN/$px-build.log"
+  vm_ssh "$px" 'sudo vgchange -q -an pve >/dev/null; sudo poweroff' || true
+  sleep 10
+  mv "$(_vm_dir "$px")/data.qcow2" "$RUN/px-ssd.qcow2"
+  vm_down "$px"
+
+  say "that SSD in a UEFI machine with an empty HDD, booted from the stick: nobody touches it"
+  VMS+=("$vm")
+  LB_TEST_SSD=$RUN/px-ssd.qcow2 vm_up_stick "$vm" 2245 "$RUN/stick.iso"
+  start=$SECONDS
+  check "Debian installed itself over the Proxmox SSD, and support's key logs in" wait_until 1800 stick_ssh "$vm" true
+  echo "  Debian's install took $(( (SECONDS - start) / 60 )) min"
+  cp "$(_vm_dir "$vm")/console.log" "$RUN/$vm-console.log" 2>/dev/null || true
+  check "no LVM left on the SSD" stick_ssh "$vm" '! sudo vgs pve >/dev/null 2>&1'
+  check "the first-boot install finished" wait_until 5400 stick_firstboot_done "$vm"
+}
+
 case ${1:-} in
   install) shift; scenario_install "$@" || true ;;
   tailscale) scenario_tailscale || true ;;
@@ -888,6 +938,7 @@ case ${1:-} in
   support) scenario_support || true ;;
   handover) scenario_handover || true ;;
   stick)   scenario_stick || true ;;
+  stick-proxmox) scenario_stick_proxmox || true ;;
   check)   check_box "$2" ;;   # the checks alone, on a VM that's already installed (for development)
   *) sed -n '2,18s/^# \{0,1\}//p' "$0"; exit 2 ;;
 esac

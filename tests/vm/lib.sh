@@ -119,7 +119,9 @@ vm_up_stick() {
   rm -rf "$dir"
   mkdir -p "$dir"
   echo "$port" > "$dir/port"
-  qemu-img create -q -f qcow2 "$dir/ssd.qcow2" 100G
+  # LB_TEST_SSD: a disk from an earlier VM as the SSD (an old Proxmox layout, say); else an empty one.
+  if [[ -n ${LB_TEST_SSD:-} ]]; then mv "$LB_TEST_SSD" "$dir/ssd.qcow2"
+  else qemu-img create -q -f qcow2 "$dir/ssd.qcow2" 100G; fi
   # Bigger than the SSD: QEMU's virtual disks all say they're rotational, so pick-disk.sh takes the
   # smaller one as the system disk.
   qemu-img create -q -f qcow2 "$dir/hdd.qcow2" 200G
