@@ -113,7 +113,8 @@ curl -fsS -H 'Content-Type: application/json' http://127.0.0.1:4533/auth/createA
 echo "== test data"
 /root/box-data.sh seed
 
-echo "== the nightly Nextcloud dump, as the guides' cron makes it"
+echo "== maintenance mode on, then the Nextcloud dump, as the move checklist's Part C step 1 does it"
+docker exec -u www-data nextcloud php occ maintenance:mode --on >/dev/null
 docker exec nextcloud-db sh -c 'mariadb-dump --single-transaction -uroot -p"$MYSQL_ROOT_PASSWORD" nextcloud' > "$D/dbdumps/nextcloud.sql"
 
 echo "== Immich's own database backup"

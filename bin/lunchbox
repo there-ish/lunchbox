@@ -696,6 +696,8 @@ cmd_import() {
   rsync -a --delete "$tmp/opt/nextcloud/html/" "$(app_dir nextcloud)/html/"
   chown -R 33:33 "$(app_dir nextcloud)/html"
   sed -i -E "s/^([[:space:]]*'dbpassword' => ).*/\1'$(secret nextcloud-db)',/" "$(app_dir nextcloud)/html/config/config.php"
+  # The move checklist turns maintenance mode on before the last dump; the box starts with it off.
+  sed -i -E "s/^([[:space:]]*'maintenance' => ).*/\1false,/" "$(app_dir nextcloud)/html/config/config.php"
   nextcloud_restore_db "$LUNCHBOX_DATA/dbdumps" || die "nextcloud: loading the database failed"
   touch "$(app_dir nextcloud)/.lunchbox-installed"
 
