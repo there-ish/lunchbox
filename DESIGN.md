@@ -1,7 +1,8 @@
 # Lunchbox: design
 
-**Status:** draft, revised after Matt's sixth review (19 Dec 2026). Nothing is built yet. Decisions so far
-and the remaining questions are in §12.
+**Status:** built through step 8; the canary is live (23 Dec 2026): Matt's family server runs Lunchbox,
+moved from Proxmox with `lunchbox import --from-guides` (§11 step 9). Decisions so far and the remaining
+questions are in §12.
 
 Lunchbox turns a bare PC into a **Family Cloud** box (Nextcloud and Immich, reached over Tailscale,
 with an encrypted off-site backup to Backblaze B2 through rclone crypt) in one unattended run, then keeps
@@ -959,9 +960,14 @@ server on the host. A test VM is given that public key, never the real one.
    `new-box.sh`. Unit tests (165) pass; VM scenarios `support` (41 checks), `handover` (16) and `stick`
    (13: an empty UEFI machine installs itself from the built ISO, untouched, in about 16 minutes) pass.
    Not yet run for real: `make-release.sh` publishing, `new-box.sh` against a real tailnet and
-   Healthchecks. The real signing keys aren't made yet: Matt runs `tools/keygen.sh`.
+   Healthchecks. The real signing keys were made on 21 Dec 2026 (`keys/`).
 9. **Rollout:** move Matt's server onto Lunchbox (the canary; §12); build the brother's OptiPlex and burn
    it in at Matt's on the canary channel; hand it over as the pilot.
+   **Canary live** (23 Dec 2026): Matt's server (a Dell OptiPlex 7070, no screen or keyboard) moved
+   following `docs/move-home-server.md`, box `lb-0001` on canary serial 1; the guides' B2 backup carried
+   on, reporting to Healthchecks. Two bugs found on the real hardware and fixed with VM tests: a data
+   disk with a partition (as Proxmox makes it) was refused, and the import kept Nextcloud in maintenance
+   mode. Next: the brother's OptiPlex.
 10. **Once the first release is public:** add a note to the start of the Family Cloud guides recommending
     Lunchbox for an automatic install, and saying the guides still apply for a hands-on build (§12).
 
