@@ -478,6 +478,44 @@ than the last applied → `expires` hasn't passed → every image is pinned by d
 matches the download. Unsigned, tampered, wrongly signed and replayed manifests are all ignored (they
 appear in the report, but nothing changes on the box).
 
+### Paid updates: pilot and stable behind a licence key (decided 28 Dec 2026)
+
+Lunchbox's code is GPL-3.0 and stays free. What there-ish sells is the **service**: the tested, signed
+pilot and stable channels, whose versions ran on the canary first. It works like Proxmox's subscription
+repo, and it's deliberately not DRM: a subscriber could copy a manifest and pass it on, and nothing tries
+to stop that. Anyone can still run their own channel with their own key (above).
+
+- **Price:** AUD 30 a year, sold as a Gumroad subscription in the shop that sells the guides, with "a
+  unique licence key per sale" turned on. A box sold by there-ish includes its **first year**; after that
+  the family buys the same subscription.
+- **The gate:** a Cloudflare Worker at `https://updates.there-ish.com/channels/` (code in `gate/`, GPL like
+  the rest). Boxes fetch `<channel>.json` and `.minisig` from it as they do from GitHub now.
+  - `canary` is passed through from this repo's `channels/` with no key needed.
+  - `pilot` and `stable` live only in the Worker's KV store, put there by `tools/promote.sh`, and are no
+    longer committed to `channels/`. The Worker returns them only for a request with a current key in
+    `Authorization: Bearer <key>`: 401 with no key or an unknown one, 402 for one that has ended.
+  - **Keys there-ish issues itself** (a sold box's first year, pilot boxes, family): `tools/licence.sh issue
+    --days 365 --note <box>` prints a new random key and stores only its SHA-256, expiry and note in KV.
+  - **Gumroad keys:** the Worker asks Gumroad's licence API (`/v2/licenses/verify`, without counting a
+    use). A key is current unless it's refunded, disputed or charged back, or its subscription has ended
+    or failed more than **14 days** ago (a grace period for a late card). Answers are cached for 6 hours,
+    and if Gumroad can't be reached the last answer stands for up to 7 days.
+  - **What it keeps:** nothing but the cache and its own keys' hashes. No logging of requests; boxes send no
+    box ID, name or email (Gumroad holds the buyer's email, as for the guides).
+- **The signature still decides.** The gate only chooses who may download a manifest; boxes verify every
+  manifest exactly as before. A compromised Worker or Gumroad account can stop updates but can't push one.
+- **On the box:** `lunchbox licence <key>` stores the key in `/etc/lunchbox/secrets/licence-key` (0600)
+  and checks it against the gate at once; `lunchbox licence` shows its state, `--remove` deletes it. The
+  updater sends it with each fetch (from a file, so it's never on a command line). A 401 or 402 is not a
+  failure: the box keeps its versions and reports `updates: no licence` or `updates: licence ended`, shown
+  by `lunchbox status`, the support panel and the heartbeat. Expiry dates come back in an
+  `X-Lunchbox-Licence-Expires` header, so status can say "updates until <date>" and warn 30 days before a
+  there-ish-issued key ends (Gumroad keys renew themselves).
+- **Not in v1:** binding a key to one box. One key per household is the rule in the terms; if keys are
+  shared widely, the Worker can start counting distinct boxes per key.
+- **Dependencies:** Cloudflare and Gumroad, both already used. If either is down, boxes don't update that
+  day and nothing else changes.
+
 ---
 
 ## 5. Update and rollback
@@ -842,13 +880,15 @@ lunchbox/
 ├── system/                  systemd units and timers (update, heartbeat, backup, the panel), and
 │                            lunchbox-vm@.service, the locked-down QEMU service for isolated VMs,
 │                            unattended-upgrades config, daemon.json, sysctl, journald limits
-├── channels/                the signed manifests: canary, pilot and stable, each with its .minisig
+├── channels/                the signed canary manifest and its .minisig (pilot and stable live in the gate, §4)
+├── gate/                    the Cloudflare Worker in front of pilot and stable (§4, "Paid updates"), and its tests
 ├── keys/                    minisign public keys (primary and backup). Never secret keys
 ├── installer/               build-iso.sh, preseed.cfg, pick-disk.sh (which disk is which), late.sh, the
 │                            first-boot service and script, box.env.example
 ├── tools/                   For Matt's laptop: keygen.sh (signing keys, once), make-manifest.sh (resolve
 │                            digests), make-release.sh (tarball, tag, GitHub release), sign.sh, promote.sh
-│                            (canary → pilot → stable), new-box.sh (box ID, channel, Healthchecks check, over SSH)
+│                            (canary → pilot → stable), new-box.sh (box ID, channel, Healthchecks check, over SSH),
+│                            licence.sh (keys there-ish issues itself)
 ├── docs/                    cloudflare-tunnel.md, handover.md (printed sheet template), support.md, privacy.md
 └── tests/
     ├── unit/                bats: manifest checks, version paths, journal and rollback logic with docker stubbed out
@@ -1088,10 +1128,19 @@ memory cap (§2, level 2), instead of CT 102. **The public demo** goes in an iso
 | | The move | CT 100 moves to plain Debian on a new SSD, with the old SSD kept as the fallback; data stays on the HDD, the B2 backup carries on (above) |
 | | Guides | **Kept as they are**, with a note at the start recommending Lunchbox for an automatic install and saying the guides still apply for a hands-on build. Added once Lunchbox's first release is public, since pushing the guides publishes the website (§11, step 10) |
 
+### Decided at the seventh review (28 Dec 2026)
+
+| # | Question | Decision |
+|---|---|---|
+| | Paid updates | **A licence-key gate** in front of the pilot and stable channels (§4, "Paid updates"): **AUD 30 a year** through the existing Gumroad shop; boxes there-ish sells include the **first year**. Lapsed boxes keep running, without updates. The code stays GPL and free |
+| | Defaults Matt can change | 14 days' grace after a subscription ends; no binding of a key to one box in v1; pilot boxes get free keys there-ish issues itself |
+
 ### Still open
 
-- Nothing in the design. Before the first paid customer: the support tailnet's Tailscale plan (§13). The support tailnet's GitHub org is `lunch-lady`. Waiting on: Matt
-  creating it, and the go-ahead to start the spike.
+- **Paid updates (§4), waiting on Matt:** the Gumroad subscription product, deploying the Worker
+  (`wrangler login`), and the website's price, terms, refund policy and privacy note.
+- **Before the first paid customer:** the support tailnet's Tailscale plan (§13). The support tailnet's
+  GitHub org is `lunch-lady`.
 
 ---
 
