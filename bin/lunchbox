@@ -41,6 +41,9 @@
 #                                          leave support for good; the box becomes a DIY box
 #   lunchbox set <KEY> <value>             change one box.env setting (BOX_ID, CHANNEL, REPORT_URL, TZ,
 #                                          FAMILY_NAME, PHONE_REGION); then lunchbox install applies it
+#   lunchbox licence [set [<key>] | remove]
+#                                          the licence key for paid updates: its state; save one (asks
+#                                          for it if not given) and check it; or remove it
 #   lunchbox status [--fingerprint]        versions and health; --fingerprint prints what every box shares
 #   lunchbox health                        exits 0 if every app is healthy
 #   lunchbox version
@@ -48,7 +51,7 @@ set -euo pipefail
 
 LUNCHBOX_HOME=$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)
 export LUNCHBOX_HOME
-for f in common config manifest system disks compose tailscale journal snapshot update backup heartbeat extras ownapps vm import support family panel handover; do
+for f in common config licence manifest system disks compose tailscale journal snapshot update backup heartbeat extras ownapps vm import support family panel handover; do
   # shellcheck source=/dev/null
   source "$LUNCHBOX_HOME/lib/$f.sh"
 done
@@ -252,6 +255,9 @@ update_self() {
   LUNCHBOX_SELF_UPDATED=$want exec "$dest/bin/lunchbox" update --manifest "$m" "$@"
 }
 
+# Where this box's channel is fetched from: a URL a signed manifest gave it, else box.env's.
+update_base() { cat "$LUNCHBOX_VAR/manifest-url" 2>/dev/null || echo "$MANIFEST_URL"; }
+
 cmd_update() {
   local given='' now='' base tmp rc=0
   while (( $# )); do
@@ -267,9 +273,16 @@ cmd_update() {
   if [[ -n $given ]]; then
     if ! cp "$given" "$tmp/m.json" || ! cp "$given.minisig" "$tmp/m.json.minisig"; then rm -rf "$tmp"; exit 1; fi
   else
-    base=$(cat "$LUNCHBOX_VAR/manifest-url" 2>/dev/null || echo "$MANIFEST_URL")
-    manifest_fetch "$base/$CHANNEL.json" "$tmp/m.json" ||
-      { update_result fetch-failed "" "$base/$CHANNEL.json"; rm -rf "$tmp"; exit 1; }
+    base=$(update_base)
+    if ! manifest_fetch "$base/$CHANNEL.json" "$tmp/m.json"; then
+      rm -rf "$tmp"
+      # No licence, or one that has ended: the box keeps its versions, and says so (DESIGN.md §4).
+      if [[ -n $MANIFEST_FETCH_LICENCE ]]; then
+        update_result "licence-$MANIFEST_FETCH_LICENCE" "" "$(licence_describe "$base")"
+        return 0
+      fi
+      update_result fetch-failed "" "$base/$CHANNEL.json"; exit 1
+    fi
   fi
   # A newer Lunchbox release first, once the manifest that pins it is known to be good.
   if manifest_verify "$tmp/m.json" "$tmp/m.json.minisig" "$CHANNEL" "$(manifest_last_serial)" 2>/dev/null; then
@@ -279,6 +292,43 @@ cmd_update() {
   update_run "$tmp/m.json" "$tmp/m.json.minisig" "$now" || rc=$?
   rm -rf "$tmp"
   return $rc
+}
+
+# --- licence (DESIGN.md §4, "Paid updates") -----------------------------------------------------------
+
+cmd_licence() {
+  local key='' base tmp state
+  config_load || exit 1
+  base=$(update_base)
+  case ${1:-status} in
+    status)
+      if licence_for_url "$base"; then licence_describe "$base"
+      else echo "updates: from $base, which needs no licence"; licence_has && echo "(a licence key is saved for later)"; fi
+      ;;
+    set)
+      if [[ -n ${2:-} ]]; then key=$2; else ask key "Licence key:"; fi
+      key=${key//[[:space:]]/}
+      licence_valid "$key" || die "that doesn't look like a licence key (letters, digits and dashes)"
+      printf '%s' "$key" | secret_set "$LICENCE_SECRET"
+      rm -f "$(licence_state_file)"
+      log "licence key saved"
+      if ! licence_for_url "$base"; then
+        echo "updates: from $base, which needs no licence; the key is kept for later"; return 0
+      fi
+      tmp=$(mktemp -d)
+      if manifest_fetch "$base/$CHANNEL.json" "$tmp/m.json"; then state=active
+      else state=${MANIFEST_FETCH_LICENCE:-unreachable}; fi
+      rm -rf "$tmp"
+      if [[ $state == unreachable ]]; then echo "updates: couldn't reach the update server to check the key; the next update check will"
+      else licence_describe "$base"; fi
+      [[ $state =~ ^(active|unreachable)$ ]]
+      ;;
+    remove)
+      rm -f "$(licence_file)" "$(licence_state_file)"
+      log "licence key removed"
+      ;;
+    *) die "licence: status, set [<key>] or remove" ;;
+  esac
 }
 
 # --- backup, restore, heartbeat (DESIGN.md §6, §8) ---------------------------------------------------
@@ -932,6 +982,7 @@ cmd_status() {
   if [[ ${1:-} == --fingerprint ]]; then fingerprint; return; fi
   config_load >/dev/null 2>&1 || true
   echo "Lunchbox $LUNCHBOX_VERSION, channel ${CHANNEL:-?}, manifest serial $(manifest_last_serial)"
+  licence_describe "$(update_base)"
   jq -r '.apps | to_entries[] | "  \(.key) \(.value.version)"' "$LUNCHBOX_VAR/installed.json" 2>/dev/null || true
   cmd_health || true
   local own vms uncapped
@@ -962,8 +1013,9 @@ case ${1:-} in
   handover) shift; with_lock handover_run "$@" ;;
   panel-password) cmd_panel_password ;;
   set)     shift; with_lock cmd_set "$@" ;;
+  licence) shift; cmd_licence "$@" ;;
   status)  shift; cmd_status "$@" ;;
   health)  cmd_health ;;
   version) echo "$LUNCHBOX_VERSION" ;;
-  *) sed -n '3,46s/^# \{0,1\}//p' "$0"; exit 2 ;;
+  *) sed -n '3,49s/^# \{0,1\}//p' "$0"; exit 2 ;;
 esac

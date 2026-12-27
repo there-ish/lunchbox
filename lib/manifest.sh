@@ -6,6 +6,8 @@
 _LUNCHBOX_MANIFEST=1
 # shellcheck source=lib/common.sh
 source "$(dirname "${BASH_SOURCE[0]}")/common.sh"
+# shellcheck source=lib/licence.sh
+source "$(dirname "${BASH_SOURCE[0]}")/licence.sh"
 
 MANIFEST_SCHEMAS=(1)
 MANIFEST_MAX_BYTES=1048576
@@ -20,14 +22,33 @@ _manifest_reject() {
 }
 
 # manifest_fetch <url> <dest>: downloads <url> and <url>.minisig to <dest> and <dest>.minisig.
-# Only https, unless LUNCHBOX_FETCH_PROTO says otherwise (the VM tests serve over http).
+# Only https, unless LUNCHBOX_FETCH_PROTO says otherwise (the VM tests serve over http). From the paid
+# updates gate (DESIGN.md §4), the request carries the licence key, and a 401 or 402 sets
+# MANIFEST_FETCH_LICENCE to the licence's state (none, invalid or ended) rather than being an error.
+# shellcheck disable=SC2034  # MANIFEST_FETCH_LICENCE is read by the callers
 manifest_fetch() {
-  local url=$1 dest=$2 f
+  local url=$1 dest=$2 f code rc hdrs auth=() hfile=''
+  MANIFEST_FETCH_LICENCE=''
+  if licence_for_url "$url"; then
+    hfile=$(licence_header_file) && auth=(-H "@$hfile")
+  fi
+  hdrs=$(mktemp)
   for f in "" .minisig; do
-    curl -fsSL --max-time 60 --max-filesize "$MANIFEST_MAX_BYTES" \
-      --proto "${LUNCHBOX_FETCH_PROTO:-=https}" -o "$dest$f" "$url$f" || {
-        warn "could not fetch $url$f"; return 1; }
+    rc=0
+    code=$(curl -fsSL --max-time 60 --max-filesize "$MANIFEST_MAX_BYTES" \
+      --proto "${LUNCHBOX_FETCH_PROTO:-=https}" "${auth[@]}" -D "$hdrs" -o "$dest$f" -w '%{http_code}' \
+      "$url$f" 2>/dev/null) || rc=$?
+    if licence_for_url "$url" && [[ -z $f ]]; then
+      MANIFEST_FETCH_LICENCE=$(licence_from_http "$code" "$hdrs") || MANIFEST_FETCH_LICENCE=''
+    fi
+    if (( rc )); then
+      rm -f "$hdrs" ${hfile:+"$hfile"} "$dest" "$dest.minisig"
+      [[ $MANIFEST_FETCH_LICENCE =~ ^(none|invalid|ended)$ ]] ||
+        { MANIFEST_FETCH_LICENCE=''; warn "could not fetch $url$f${code:+ (HTTP $code)}"; }
+      return 1
+    fi
   done
+  rm -f "$hdrs" ${hfile:+"$hfile"}
 }
 
 # True if any public key in $LUNCHBOX_ETC/keys signed <file> with <sig>.

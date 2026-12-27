@@ -20,6 +20,8 @@ case "\$1 \${2:-}" in
   "support on"|"support off") echo "\$2" > "$BATS_TEST_TMPDIR/state"; echo "2027-02-01T03:00:00Z lunchbox: support is \$2" >&2 ;;
   "family list") printf 'ana\tAna Test\tana@example.invalid\tadded 2027-02-01\n' ;;
   "family add") [[ " \$* " == *" --later "* ]] && echo "One-off password for \$5: Abc123Def456" ;;
+  "licence status") echo "\$(cat "$BATS_TEST_TMPDIR/licence" 2>/dev/null || echo 'updates: from https://example.invalid, which needs no licence')" ;;
+  "licence set") echo "updates: active, renews 2027-06-30" ;;
 esac
 exit 0
 EOF
@@ -136,4 +138,17 @@ post() { # <path> <field=value…>: as the signed-in family, with the form's tok
   post /logout >/dev/null
   run curl -s -b "$JAR" "$URL/"
   [[ $output == *'name="password"'* ]]
+}
+
+@test "paid updates: the licence and a key form only for boxes on the gate; the key goes on stdin" {
+  sign_in >/dev/null
+  refute grep -q 'action="/licence"' <(curl -s -b "$JAR" "$URL/")
+  echo 'updates: paused, no licence key (lunchbox licence set)' > "$BATS_TEST_TMPDIR/licence"
+  page=$(curl -s -b "$JAR" "$URL/")
+  [[ $page == *"paused, no licence key"* && $page == *'action="/licence"'* ]]
+  [[ $(post /licence "key=not a key!") == 303 ]]
+  refute grep -q "ARGS licence set" "$CALLS"
+  [[ $(post /licence "key= GOOD-1234-5678-9ABC ") == 303 ]]
+  grep -qx "ARGS licence set" "$CALLS"
+  grep -qx "STDIN GOOD-1234-5678-9ABC" "$CALLS"
 }

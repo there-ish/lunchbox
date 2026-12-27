@@ -504,13 +504,18 @@ to stop that. Anyone can still run their own channel with their own key (above).
     box ID, name or email (Gumroad holds the buyer's email, as for the guides).
 - **The signature still decides.** The gate only chooses who may download a manifest; boxes verify every
   manifest exactly as before. A compromised Worker or Gumroad account can stop updates but can't push one.
-- **On the box:** `lunchbox licence <key>` stores the key in `/etc/lunchbox/secrets/licence-key` (0600)
-  and checks it against the gate at once; `lunchbox licence` shows its state, `--remove` deletes it. The
-  updater sends it with each fetch (from a file, so it's never on a command line). A 401 or 402 is not a
-  failure: the box keeps its versions and reports `updates: no licence` or `updates: licence ended`, shown
-  by `lunchbox status`, the support panel and the heartbeat. Expiry dates come back in an
-  `X-Lunchbox-Licence-Expires` header, so status can say "updates until <date>" and warn 30 days before a
-  there-ish-issued key ends (Gumroad keys renew themselves).
+- **On the box (built, 28 Dec 2026, `lib/licence.sh`):** `lunchbox licence set` asks for the key (or takes
+  it as an argument), stores it in `/etc/lunchbox/secrets/licence-key` (0600) and checks it against the
+  gate at once; `lunchbox licence` shows its state, `lunchbox licence remove` deletes it. The support
+  panel has the same as a form, passing the key on stdin. The updater sends the key only to URLs under
+  the gate's address, from a root-only header file, so it's never on a command line. A 401 or 402 is not a
+  failure: the box keeps its versions, records `licence-none`, `licence-invalid` or `licence-ended` as the
+  update result, and `lunchbox status`, the panel and the heartbeat say "updates: paused, …". Expiry dates
+  come back in `X-Lunchbox-Licence-Expires` (and `X-Lunchbox-Licence-Renews: yes|no`), so status can say
+  "active until <date>" and the heartbeat warns 30 days before a key that doesn't renew itself ends.
+- **Switching boxes to the gate:** `MANIFEST_URL`'s default stays this repo's `channels/` until the gate is
+  live. Then the default changes, and the pilot and stable manifests carry `"manifest_url"` so existing
+  boxes move over (above, "If the URL ever has to change").
 - **Not in v1:** binding a key to one box. One key per household is the rule in the terms; if keys are
   shared widely, the Worker can start counting distinct boxes per key.
 - **Dependencies:** Cloudflare and Gumroad, both already used. If either is down, boxes don't update that

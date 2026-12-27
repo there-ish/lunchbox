@@ -169,6 +169,23 @@ def home_page(sess):
     restore_line = "" if not restore else (
         f"<tr><th>Restore test</th><td class='{'ok' if restore == 'ok' else 'bad'}'>{e(restore)} ({when(ver.get('time'))})</td></tr>")
 
+    # Paid updates (DESIGN.md §4): only for boxes whose updates come from the licence gate.
+    _, lic = run(["licence", "status"], timeout=30)
+    lic = lic.strip().splitlines()[0] if lic.strip() else ""
+    licence = ""
+    if lic.startswith("updates:") and "needs no licence" not in lic:
+        lic = lic[len("updates:"):].strip()
+        good = lic.startswith("active")
+        licence = f"""<tr><th>Updates</th><td class='{"ok" if good else "bad"}'>{e(lic)}</td></tr>"""
+        licence_form = f"""<details><summary>{"Enter a new licence key" if good else "Enter your licence key"}</summary>
+<p>Updates need a licence: a year of tested updates for AUD 30, from <a href="https://there-ish.com">there-ish.com</a>.
+Without one the box keeps working as it is; it just doesn't get new versions.</p>
+<form method="post" action="/licence"><input type="hidden" name="csrf" value="{csrf}">
+<label for="key">Licence key</label><input type="text" id="key" name="key" required autocomplete="off" spellcheck="false" maxlength="80">
+<button type="submit">Save and check</button></form></details>"""
+    else:
+        licence_form = ""
+
     if state == "on":
         support = f"""<p class="big ok">Support access is on</p>
 <p>Support can log in to the box to look after it. Turn it off whenever you like; turning it back on lets them in again.</p>
@@ -217,7 +234,7 @@ your apps, addresses, Tailscale and backup don't change. Afterwards, remove the 
 <section><h2>Backup and updates</h2><table>
 <tr><th>Last good backup</th><td>{backup_line}</td></tr>{restore_line}
 <tr><th>Last update</th><td>{e(upd.get('result', 'none yet'))} ({when(upd.get('time'))})</td></tr>
-<tr><th>Lunchbox</th><td>{e(inst.get('lunchbox', '?'))}, release {e(inst.get('serial', '?'))}</td></tr></table></section>
+<tr><th>Lunchbox</th><td>{e(inst.get('lunchbox', '?'))}, release {e(inst.get('serial', '?'))}</td></tr>{licence}</table>{licence_form}</section>
 <section><h2>Support access</h2>{support}</section>
 <section><h2>Family members</h2>{fam_table}
 <details><summary>Add someone</summary>
@@ -232,7 +249,7 @@ your apps, addresses, Tailscale and backup don't change. Afterwards, remove the 
 <p class="muted">Removing someone stops them signing in. Their photos and files stay on the box.</p></section>
 {release}
 <section><h2>What the box reports</h2><p>Once a day: app versions and whether they're working, when the last backup and
-update ran, free disk space, pending security updates, and whether support is on. Nothing about your photos, files,
+update ran, whether updates are paid up, free disk space, pending security updates, and whether support is on. Nothing about your photos, files,
 calendars or contacts.</p></section>
 <form method="post" action="/logout"><input type="hidden" name="csrf" value="{csrf}"><button class="quiet" type="submit">Sign out</button></form>"""
     return page("Support panel", body)
@@ -300,7 +317,8 @@ class Handler(BaseHTTPRequestHandler):
         if not hmac.compare_digest(f.get("csrf", ""), s["csrf"]):
             return self.send(400, page("Refused", "<p>That form had expired. <a href='/'>Back</a></p>"))
         handlers = {"/logout": self.logout, "/support": self.support, "/family/add": self.family_add,
-                    "/family/remove": self.family_remove, "/release": self.release}
+                    "/family/remove": self.family_remove, "/release": self.release,
+                    "/licence": self.licence}
         if path not in handlers:
             return self.send(404, page("Not found", "<p>Not found.</p>"))
         handlers[path](token, s, f)
@@ -356,6 +374,15 @@ class Handler(BaseHTTPRequestHandler):
     def family_remove(self, token, s, f):
         ok, out = run(["family", "remove", f.get("username", "")])
         self.done(s, ok, out)
+
+    def licence(self, token, s, f):
+        key = "".join(f.get("key", "").split())
+        if not re.fullmatch(r"[A-Za-z0-9-]{16,80}", key):
+            return self.done(s, False, "That doesn't look like a licence key: letters, digits and dashes.")
+        ok, out = run(["licence", "set"], stdin=key + "\n", timeout=120)
+        out = "\n".join(l[len("updates:"):].strip().capitalize() if l.startswith("updates:") else l
+                        for l in out.splitlines() if l != "licence key saved")
+        self.done(s, ok, out or ("Saved." if ok else "That didn't work."))
 
     def release(self, token, s, f):
         if f.get("confirm", "").strip() != "release":

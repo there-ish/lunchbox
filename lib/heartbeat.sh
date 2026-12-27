@@ -6,7 +6,7 @@
 
 [[ -n ${_LUNCHBOX_HEARTBEAT:-} ]] && return 0
 _LUNCHBOX_HEARTBEAT=1
-for _f in common config support; do
+for _f in common config support licence; do
   # shellcheck source=/dev/null
   source "$(dirname "${BASH_SOURCE[0]}")/$_f.sh"
 done
@@ -45,10 +45,16 @@ heartbeat_problems() {
   u=$(cat "$LUNCHBOX_VAR/last-update.json" 2>/dev/null || echo '{}')
   case $(jq -r '.result // "none"' <<<"$u") in
     ok|up-to-date|waiting|none|fetch-failed) ;;
+    licence-*) ;;  # said by licence_problem, below
     *) echo "update: $(jq -r '"\(.result), serial \(.serial // "?")\(if .detail != "" then ": \(.detail)" else "" end)"' <<<"$u")" ;;
   esac
-  age=$(_days_since "$(cat "$LUNCHBOX_VAR/last-update-check" 2>/dev/null || true)")
-  (( age <= HEARTBEAT_CHECK_MAX_DAYS )) || echo "update: no successful check for $age days"
+  # Paused for want of a licence (DESIGN.md §4): say that, not "no successful check".
+  v=$(cat "$LUNCHBOX_VAR/manifest-url" 2>/dev/null || echo "${MANIFEST_URL:-}")
+  licence_problem "$v"
+  if [[ $(jq -r '.result // ""' <<<"$u") != licence-* ]]; then
+    age=$(_days_since "$(cat "$LUNCHBOX_VAR/last-update-check" 2>/dev/null || true)")
+    (( age <= HEARTBEAT_CHECK_MAX_DAYS )) || echo "update: no successful check for $age days"
+  fi
 
   for d in "$LUNCHBOX_STATE" "$LUNCHBOX_DATA"; do
     pct=$(df --output=pcent "$d" 2>/dev/null | tail -1 | tr -dc 0-9)
@@ -87,6 +93,7 @@ heartbeat_body() {
     --argjson upd "$(cat "$LUNCHBOX_VAR/last-update.json" 2>/dev/null || echo '{}')" \
     --argjson bak "$(cat "$LUNCHBOX_VAR/last-backup.json" 2>/dev/null || echo '{}')" \
     --argjson ver "$(cat "$LUNCHBOX_VAR/last-verify.json" 2>/dev/null || echo '{}')" \
+    --argjson lic "$(cat "$LUNCHBOX_VAR/licence.json" 2>/dev/null || echo '{}')" \
     --arg problems "$problems" --argjson ssd "$free_ssd" --argjson data "$free_data" \
     --argjson sec "$(apt-get -s upgrade 2>/dev/null | grep -c '^Inst .*-security' || true)" \
     --argjson reboot "$([[ -f /run/reboot-required ]] && echo true || echo false)" \
@@ -98,6 +105,7 @@ heartbeat_body() {
      update: {result: ($upd.result // null), serial: ($upd.serial // null), time: ($upd.time // null)},
      backup: {last_ok: ($bak.last_ok // null), last_result: ($bak.result // null),
               restore_test: ($ver.result // null), restore_test_time: ($ver.time // null)},
+     licence: {state: ($lic.state // null), expires: ($lic.expires // null)},
      disk: {ssd_free_pct: $ssd, data_free_pct: $data},
      support: $support, security_updates_pending: $sec, reboot_required: $reboot, uptime_days: $up}'
 }

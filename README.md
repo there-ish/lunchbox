@@ -49,8 +49,9 @@ your own backup while you try it.
 
 ### Updates
 
-A box only installs app versions from a manifest signed by a key it trusts. For now there is no public
-update channel for self-managed boxes, so you run your own: fork this repo, make your own signing key with
+A box only installs app versions from a manifest signed by a key it trusts. there(ish) will offer tested,
+signed updates as a yearly subscription (`sudo lunchbox licence set` takes the key); that isn't open yet.
+Until then, or if you'd rather manage updates yourself, run your own: fork this repo, make your own signing key with
 `tools/keygen.sh`, build and sign a manifest with `tools/make-manifest.sh` and `tools/sign.sh`
 (`channels/canary.spec.json` is a starting point), and point `MANIFEST_URL` and `MANIFEST_PUBKEYS` in
 `box.env` at your fork and key. [DESIGN.md §4](DESIGN.md) explains how manifests work.
