@@ -491,10 +491,10 @@ to stop that. Anyone can still run their own channel with their own key (above).
 - **The gate:** a Cloudflare Worker at `https://updates.there-ish.com/channels/` (code in `gate/`, GPL like
   the rest). Boxes fetch `<channel>.json` and `.minisig` from it as they do from GitHub now.
   - `canary` is passed through from this repo's `channels/` with no key needed.
-  - `pilot` and `stable` live only in the Worker's KV store, put there by `tools/promote.sh`, and are no
-    longer committed to `channels/`. The Worker returns them only for a request with a current key in
+  - `pilot` and `stable` live only in the Worker's KV store, put there by `tools/gate.sh publish` after
+    `tools/promote.sh`, and are no longer committed to `channels/` (`.gitignore`). The Worker returns them only for a request with a current key in
     `Authorization: Bearer <key>`: 401 with no key or an unknown one, 402 for one that has ended.
-  - **Keys there-ish issues itself** (a sold box's first year, pilot boxes, family): `tools/licence.sh issue
+  - **Keys there-ish issues itself** (a sold box's first year, pilot boxes, family): `tools/gate.sh issue
     --days 365 --note <box>` prints a new random key and stores only its SHA-256, expiry and note in KV.
   - **Gumroad keys:** the Worker asks Gumroad's licence API (`/v2/licenses/verify`, without counting a
     use). A key is current unless it's refunded, disputed or charged back, or its subscription has ended
@@ -893,7 +893,7 @@ lunchbox/
 ├── tools/                   For Matt's laptop: keygen.sh (signing keys, once), make-manifest.sh (resolve
 │                            digests), make-release.sh (tarball, tag, GitHub release), sign.sh, promote.sh
 │                            (canary → pilot → stable), new-box.sh (box ID, channel, Healthchecks check, over SSH),
-│                            licence.sh (keys there-ish issues itself)
+│                            gate.sh (the paid updates gate: setup, deploy, publish, issue and revoke keys)
 ├── docs/                    cloudflare-tunnel.md, handover.md (printed sheet template), support.md, privacy.md
 └── tests/
     ├── unit/                bats: manifest checks, version paths, journal and rollback logic with docker stubbed out
@@ -906,7 +906,8 @@ Healthchecks API tokens, and per-box `box.env` files never go in either repo; `t
 `~/.config/lunchbox/` on Matt's laptop.
 
 **Rollout (requirement 5):** `tools/promote.sh pilot` copies the manifest that was applied on canary into
-`channels/pilot.json`, changes `channel`, gives it a new serial, signs it and commits it. It **refuses**
+`channels/pilot.json`, changes `channel`, gives it a new serial and signs it; `tools/gate.sh publish pilot` puts it in the paid
+updates gate (§4; pilot and stable aren't committed). It's meant to **refuse**
 unless the canary box's latest heartbeat reports that manifest applied OK and its check has stayed green
 for at least 3 days since. The same goes for stable, which needs pilot to have been green for at least 7
 days. Both checks use the Healthchecks API.

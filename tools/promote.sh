@@ -1,7 +1,8 @@
 #!/bin/bash
 # For the laptop: moves a release on to the next channel (DESIGN.md §4, §10): canary → pilot → stable.
 # The manifest is copied with its channel changed and a serial higher than every channel's (serials only
-# ever go up, across all channels), released now, and signed. Commit and push the result yourself.
+# ever go up, across all channels), released now, and signed. Pilot and stable aren't committed: they're
+# served by the paid updates gate, so publish the result with tools/gate.sh publish <channel>.
 #
 #   tools/promote.sh canary pilot
 #   tools/promote.sh pilot stable
@@ -30,4 +31,4 @@ serial=$((serial + 1))
 jq --arg c "$to" --argjson s "$serial" --arg r "$(date -u +%FT%TZ)" '.channel = $c | .serial = $s | .released = $r' "$src" > "$dest.new"
 mv "$dest.new" "$dest"
 tools/sign.sh "$dest"
-echo "promoted $from (serial $(jq -r .serial "$src")) to $to as serial $serial. Commit and push $dest and its .minisig."
+echo "promoted $from (serial $(jq -r .serial "$src")) to $to as serial $serial. Publish it: tools/gate.sh publish $to"

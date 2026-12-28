@@ -81,7 +81,8 @@ licence_describe() {
   case $s in
     active)
       if [[ $r == true ]]; then echo "updates: active, renews ${e:-yearly}"
-      else echo "updates: active until ${e:-?}"; fi ;;
+      elif [[ -n $e ]]; then echo "updates: active until $e"
+      else echo "updates: active, won't renew"; fi ;;
     none) echo "updates: paused, no licence key (lunchbox licence set)" ;;
     invalid) echo "updates: paused, the licence key wasn't recognised (lunchbox licence set)" ;;
     ended) echo "updates: paused, the licence ended${e:+ $e} (renew it, then lunchbox licence set)" ;;

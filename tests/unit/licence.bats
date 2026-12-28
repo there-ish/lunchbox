@@ -105,6 +105,9 @@ state() { jq -r ".$1" "$LUNCHBOX_VAR/licence.json"; }
   licence_record active; jq '.expires = "2027-06-30T00:00:00Z" | .renews = true' "$LUNCHBOX_VAR/licence.json" > "$TMPDIR/l"
   mv "$TMPDIR/l" "$LUNCHBOX_VAR/licence.json"
   [[ $(licence_describe "$BASE") == "updates: active, renews 2027-06-30" ]]
+  jq '.expires = null | .renews = false' "$LUNCHBOX_VAR/licence.json" > "$TMPDIR/l"
+  mv "$TMPDIR/l" "$LUNCHBOX_VAR/licence.json"
+  [[ $(licence_describe "$BASE") == "updates: active, won't renew" ]]
   licence_record ended
   [[ $(licence_describe "$BASE") == "updates: paused, the licence ended (renew it, then lunchbox licence set)" ]]
 }

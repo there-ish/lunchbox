@@ -9,4 +9,5 @@ Every markdown doc in the repo. Status: **current** (matches the code), **behind
 | `AGENTS.md` | Standing rules for coding agents: design first, no private values, VMs, committing and pushing, docs index, overview page | Project | current |
 | `CLAUDE.md` | One line, `@AGENTS.md`, so Claude Code reads `AGENTS.md` | Project | current |
 | `docs/move-home-server.md` | Step-by-step checklist for moving the home server (Proxmox, CT 100) onto Lunchbox: keys and manifest, checks, Clonezilla image, install, import, backup, and going back; also a route for a server with no screen or keyboard | Rollout | current |
+| `gate/README.md` | The paid updates gate (Cloudflare Worker): what it does, its tests, and the steps to go live (login, setup, deploy, checking Gumroad's real answer, pointing boxes at it) | Paid updates | current (built, not yet deployed) |
 | `docs/INDEX.md` | This map of every doc | Docs | current |

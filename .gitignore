@@ -1,0 +1,5 @@
+# Pilot and stable manifests are served by the paid updates gate, not from the repo (DESIGN.md §4).
+channels/pilot.json
+channels/pilot.json.minisig
+channels/stable.json
+channels/stable.json.minisig
