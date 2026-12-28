@@ -3,3 +3,4 @@ channels/pilot.json
 channels/pilot.json.minisig
 channels/stable.json
 channels/stable.json.minisig
+.wrangler/

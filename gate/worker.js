@@ -112,7 +112,7 @@ async function askGumroad(env, key) {
   const r = await fetch(GUMROAD_VERIFY, {
     method: "POST",
     headers: { "Content-Type": "application/x-www-form-urlencoded" },
-    body: new URLSearchParams({ product_id: env.GUMROAD_PRODUCT_ID, license_key: key, increment_uses_count: "false" }),
+    body: new URLSearchParams({ product_id: String(env.GUMROAD_PRODUCT_ID || "").trim(), license_key: key, increment_uses_count: "false" }),
   });
   if (r.status >= 500) throw new Error(`gumroad ${r.status}`);
   let j;

@@ -13,7 +13,11 @@ signs anything; boxes check every manifest's signature themselves.
 ## Going live
 
 1. **Log in once:** `npx wrangler@4 login` (opens the browser for the Cloudflare account that holds
-   there-ish.com).
+   there-ish.com). Without a browser on the laptop (over SSH, say), use an API token instead: the
+   "Edit Cloudflare Workers" template, cut down to Workers KV Storage, Scripts and Observability (edit),
+   Account Settings and Workers Tail (read), Workers Routes on there-ish.com (edit), and User Details and
+   Memberships (read); no DNS needed. Keep it in a 0600 file outside the repo and run the tools with
+   `CLOUDFLARE_API_TOKEN="$(tr -d '[:space:]' < that-file)"`.
 2. **Set up:** `tools/gate.sh setup` makes the KV namespace and stores the Gumroad product ID (from
    `~/.config/lunchbox/gumroad-product-id`) as a Worker secret.
 3. **Deploy:** `tools/gate.sh deploy` runs the tests, then publishes the Worker with `updates.there-ish.com`

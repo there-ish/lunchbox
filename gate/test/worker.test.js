@@ -63,6 +63,12 @@ test("a live Gumroad subscription: the manifest and its signature, marked as ren
   assert.equal(form.get("increment_uses_count"), "false");
 });
 
+test("a product ID stored with a trailing newline is sent without it", async () => {
+  env.GUMROAD_PRODUCT_ID = "test-product\n";
+  await get("/channels/stable.json", "GOOD-0000-1111-2222");
+  assert.equal(calls[0].init.body.get("product_id"), "test-product");
+});
+
 test("Gumroad's answer is cached: asked once for both files, again after 6 hours", async () => {
   const t0 = Date.parse("2027-03-01T00:00:00Z");
   await licence(req("GOOD-0000-1111-2222"), env, t0);

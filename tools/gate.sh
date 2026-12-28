@@ -65,7 +65,7 @@ case ${1:-} in
       echo "KV namespace $id saved in $CONF/gate-kv-id"
     fi
     cfg=$(config)
-    $WRANGLER secret put GUMROAD_PRODUCT_ID --config "$cfg" < "$CONF/gumroad-product-id"
+    tr -d '[:space:]' < "$CONF/gumroad-product-id" | $WRANGLER secret put GUMROAD_PRODUCT_ID --config "$cfg"
     rm -f "$cfg"
     echo "set up. Next: tools/gate.sh deploy"
     ;;
