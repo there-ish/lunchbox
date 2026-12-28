@@ -147,3 +147,8 @@ test("pilot nothing published yet: 404; unknown channels and paths: 404; POST: 4
 test("gumroadState: a plain live subscription", () => {
   assert.deepEqual(gumroadState({ subscription_ended_at: null, subscription_failed_at: null, subscription_cancelled_at: null }), { state: "active" });
 });
+
+test("gumroadState: a dispute you won keeps the licence; one you lost ends it", () => {
+  assert.deepEqual(gumroadState({ refunded: false, disputed: true, dispute_won: true, subscription_ended_at: null }), { state: "active" });
+  assert.deepEqual(gumroadState({ refunded: false, disputed: true, dispute_won: false }), { state: "ended" });
+});

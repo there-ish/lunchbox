@@ -121,12 +121,13 @@ async function askGumroad(env, key) {
   return gumroadState(j.purchase || {});
 }
 
-// What a Gumroad purchase means for updates. CHECK THESE FIELD NAMES against a real test purchase before
-// going live (DESIGN.md §4): refunded / disputed / chargebacked, and the subscription's *_at times.
+// What a Gumroad purchase means for updates. Field names checked against a real test purchase (28 Dec 2026):
+// refunded, disputed, dispute_won, and subscription_ended_at / _failed_at / _cancelled_at (null when unset).
+//   refunded, or disputed and not won → ended now
 //   ended or failed  → updates stop GRACE after that time (a late card gets a fortnight)
 //   cancelled        → still paid up for now; renews: no. Gumroad sets ended_at when the period runs out.
 export function gumroadState(p) {
-  if (p.refunded || p.disputed || p.chargebacked) return { state: "ended" };
+  if (p.refunded || (p.disputed && !p.dispute_won) || p.chargebacked) return { state: "ended" };
   const end = [p.subscription_ended_at, p.subscription_failed_at].filter(Boolean).map(Date.parse).filter((t) => !isNaN(t));
   if (end.length) return { state: "active", ends: iso(Math.min(...end)) };
   if (p.subscription_cancelled_at) return { state: "active", cancelled: true };
