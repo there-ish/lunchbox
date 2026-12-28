@@ -21,7 +21,7 @@ licence_file()  { echo "$LUNCHBOX_ETC/secrets/$LICENCE_SECRET"; }
 licence_state_file() { echo "$LUNCHBOX_VAR/licence.json"; }
 licence_has()   { secret_has "$LICENCE_SECRET"; }
 
-# licence_valid <key>: Gumroad's keys (8 groups of letters and digits) and there-ish's own both fit.
+# licence_valid <key>: Gumroad's keys (four groups of 8 hex digits) and there-ish's own both fit.
 licence_valid() { [[ $1 =~ ^[A-Za-z0-9-]{16,80}$ ]]; }
 
 # licence_for_url <url>: true if fetching <url> should carry the key (it's the gate's).
