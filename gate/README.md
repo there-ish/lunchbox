@@ -32,7 +32,9 @@ signs anything; boxes check every manifest's signature themselves.
    `subscription_ended_at`, `subscription_failed_at`, `subscription_cancelled_at`), and fix the Worker if
    they differ. Then cancel the test membership and check again: the answer should show it cancelled.
    Done 28 Dec 2026: the names matched (Gumroad also sends `dispute_won`, now honoured; a 100%-forever
-   code gives `price: 0`, `recurrence: yearly`). Gumroad won't sell an unpublished product, so publish it
+   code gives `price: 0`, `recurrence: yearly`). Cancelling sets `subscription_cancelled_at` to the end of the
+   paid year, not the day of cancelling, and leaves `subscription_ended_at` empty: the gate uses it as the
+   end date. Gumroad won't sell an unpublished product, so publish it
    for the minute of the test purchase, and use the discount's own link (there may be no code box).
 5. **Try it end to end:** promote canary to pilot (`tools/promote.sh canary pilot`, then `tools/gate.sh
    publish pilot`), and fetch it with and without the test key:

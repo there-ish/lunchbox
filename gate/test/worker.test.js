@@ -111,8 +111,14 @@ test("an ended or failed subscription keeps working for 14 days' grace, then 402
 });
 
 test("a cancelled subscription is paid up for now, but won't renew", async () => {
-  gumroad = () => ({ status: 200, body: { success: true, purchase: { subscription_cancelled_at: "2027-03-01T00:00:00Z" } } });
-  assert.deepEqual(await licence(req("GOOD-0000-1111-2222"), env), { state: "active", renews: false });
+  // Gumroad sets subscription_cancelled_at to the end of the paid year, not the day of cancelling.
+  gumroad = () => ({ status: 200, body: { success: true, purchase: { subscription_cancelled_at: "2027-03-01T00:00:00Z", subscription_ended_at: null } } });
+  const t0 = Date.parse("2026-12-28T00:00:00Z");
+  assert.deepEqual(await licence(req("GOOD-0000-1111-2222"), env, t0),
+    { state: "active", expires: "2027-03-01T00:00:00Z", renews: false });
+  // Even if Gumroad never fills in subscription_ended_at, it stops after the paid year and the grace.
+  const after = Date.parse("2027-03-16T00:00:00Z");
+  assert.equal((await licence(req("GOOD-0000-1111-2222"), env, after)).state, "ended");
 });
 
 test("Gumroad down: the last answer stands for 7 days, then 503 (not 'ended')", async () => {

@@ -125,10 +125,12 @@ async function askGumroad(env, key) {
 // refunded, disputed, dispute_won, and subscription_ended_at / _failed_at / _cancelled_at (null when unset).
 //   refunded, or disputed and not won → ended now
 //   ended or failed  → updates stop GRACE after that time (a late card gets a fortnight)
-//   cancelled        → still paid up for now; renews: no. Gumroad sets ended_at when the period runs out.
+//   cancelled        → paid up until subscription_cancelled_at, which Gumroad sets to the end of the paid
+//                      period (seen 28 Dec 2026), not the day of cancelling; renews: no. Treated like ended_at,
+//                      so it stops GRACE after that even if Gumroad never fills in ended_at.
 export function gumroadState(p) {
   if (p.refunded || (p.disputed && !p.dispute_won) || p.chargebacked) return { state: "ended" };
-  const end = [p.subscription_ended_at, p.subscription_failed_at].filter(Boolean).map(Date.parse).filter((t) => !isNaN(t));
+  const end = [p.subscription_ended_at, p.subscription_failed_at, p.subscription_cancelled_at].filter(Boolean).map(Date.parse).filter((t) => !isNaN(t));
   if (end.length) return { state: "active", ends: iso(Math.min(...end)) };
   if (p.subscription_cancelled_at) return { state: "active", cancelled: true };
   return { state: "active" };
