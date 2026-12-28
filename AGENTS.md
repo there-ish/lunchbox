@@ -14,6 +14,14 @@ read it before changing anything structural.
 
 ## Committing, pushing, merging
 
+- **Check every commit for personal information before pushing: the repo is public.** Look at the list
+  of staged files (`git status --short`) for anything you didn't mean to add, such as caches, tool folders
+  (`.wrangler/`, `node_modules/`) or files outside your change, and read the staged diff (`git diff
+  --cached`) for emails, names, home or tailnet addresses, account or namespace IDs, tokens and keys. If
+  something is there, unstage it, add it to `.gitignore` if a tool made it, and tell Matt. If it was
+  already pushed, tell Matt straight away: removing it means rewriting history, which needs his OK.
+  (28 Dec 2026: `git add -A` pushed wrangler's cache, with Matt's email in it.)
+
 - After committing, push once the code builds and the tests you ran pass (`shellcheck` and `bats` once
   they exist). Don't push a commit that doesn't build, has failing tests, or holds changes not yet run:
   say so instead.
