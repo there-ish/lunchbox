@@ -1143,8 +1143,27 @@ memory cap (§2, level 2), instead of CT 102. **The public demo** goes in an iso
 
 ### Still open
 
-- **Paid updates (§4), waiting on Matt:** the Gumroad subscription product, deploying the Worker
-  (`wrangler login`), and the website's price, terms, refund policy and privacy note.
+- **Paid updates (§4), waiting on Matt:** the gate is deployed and checked against a real Gumroad test
+  purchase, including cancelling (28 Dec 2026). Left: an end-to-end update through the gate on pilot
+  (Matt signs), switching `MANIFEST_URL`'s default, and the website's price, terms, refund policy and
+  privacy note before the product is published.
+- **Idea: the box as a Tailscale exit node (raised 29 Dec 2026, not designed yet).** Matt's own box does
+  this by hand so the family can use guest Wi-Fi (caravan parks, hotels) safely: their phones and laptops
+  send everything through the box at home. Likely to appeal to buyers too. To decide before building:
+  - A `box.env` setting (`EXIT_NODE=on|off`, default off?) and a panel switch, so it survives a rebuild
+    and is tested. Lunchbox would write the sysctl file (`net.ipv4.ip_forward`, `net.ipv6.conf.all.forwarding`,
+    and `net.ipv6.conf.all.accept_ra = 2`, or the box loses its home IPv6 address) and run
+    `tailscale set --advertise-exit-node`.
+  - Approval: the box is in the customer's tailnet, so they approve it in their console. Handover walks
+    them through it, like disabling key expiry, or the heartbeat/panel notes it's advertised but not
+    approved.
+  - Handover and joining use `tailscale up` with fixed flags, which Tailscale refuses once other settings
+    (such as advertising an exit node) are on: switch those to `tailscale set`, or pass the setting too.
+    Needed anyway, for Matt's box.
+  - A one-page guide for owners: log in to the guest Wi-Fi first, then pick the box as exit node; turn off
+    "Allow local network access"; it's limited by the home upload speed; turn it off at home.
+  - It shares the home upload with the nightly B2 backup (02:00–05:00): fine, but worth a line.
+  - Whether a box shared into the support tailnet could be used as an exit node from there (it shouldn't).
 - **Before the first paid customer:** the support tailnet's Tailscale plan (§13). The support tailnet's
   GitHub org is `lunch-lady`.
 
