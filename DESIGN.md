@@ -1147,10 +1147,11 @@ memory cap (§2, level 2), instead of CT 102. **The public demo** goes in an iso
   purchase, including cancelling (28 Dec 2026). Left: an end-to-end update through the gate on pilot
   (Matt signs), switching `MANIFEST_URL`'s default, and the website's price, terms, refund policy and
   privacy note before the product is published.
-- **Idea: the box as a Tailscale exit node (raised 29 Dec 2026, not designed yet).** Matt's own box does
-  this by hand so the family can use guest Wi-Fi (caravan parks, hotels) safely: their phones and laptops
-  send everything through the box at home. Likely to appeal to buyers too. To decide before building:
-  - A `box.env` setting (`EXIT_NODE=on|off`, default off?) and a panel switch, so it survives a rebuild
+- **The box as a Tailscale exit node (raised 29 Dec 2026).** Matt's own box does this by hand so the
+  family can use guest Wi-Fi (caravan parks, hotels) safely: their phones and laptops send everything
+  through the box at home. **Decided 29 Dec 2026: on every box (not tied to the update subscription),
+  off by default.** Still to design before building:
+  - A `box.env` setting (`EXIT_NODE=on|off`, default off) and a panel switch, so it survives a rebuild
     and is tested. Lunchbox would write the sysctl file (`net.ipv4.ip_forward`, `net.ipv6.conf.all.forwarding`,
     and `net.ipv6.conf.all.accept_ra = 2`, or the box loses its home IPv6 address) and run
     `tailscale set --advertise-exit-node`.
