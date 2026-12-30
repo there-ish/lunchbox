@@ -31,6 +31,9 @@
 #   lunchbox family remove <username> | list
 #                                          remove: can't sign in any more; their photos and files stay
 #   lunchbox support [on|off]              the customer's support switch: off stops Matt logging in
+#   lunchbox owner-key add [<key>] | remove <n> | list
+#                                          the owner's own SSH keys: a way in the support switch never touches
+#   lunchbox exit-node [on|off|status]     the box as a Tailscale exit node, for guest Wi-Fi (off by default)
 #   lunchbox admin-login <app>             a one-off admin login for an app (immich, nextcloud, collabora,
 #                                          navidrome, jellyfin); support-login is the same, for Matt
 #   lunchbox handover [--step family|tailnet|panel|backup|sheet] [backup setup options]
@@ -216,7 +219,7 @@ cmd_install() {
   local app
   for app in $(enabled_apps); do install_app "$app"; done
   # shellcheck disable=SC2046
-  if [[ $TAILSCALE != off ]]; then ts_serve $(extras_enabled); fi
+  if [[ $TAILSCALE != off ]]; then ts_serve $(extras_enabled); ts_exit_node; fi
   install_record
   system_units
   if (( LUNCHBOX_CHANGES == 0 )); then
@@ -424,7 +427,8 @@ cmd_backup() {
     setup) shift; with_lock cmd_backup_setup "$@" ;;
     --verify) config_load >/dev/null 2>&1 || true; backup_verify ;;
     status) jq -s 'add' <(cat "$BACKUP_STATUS" 2>/dev/null || echo '{}') \
-              <(jq '{restore_test: .}' "$BACKUP_VERIFY_STATUS" 2>/dev/null || echo '{}') ;;
+              <(jq '{restore_test: .}' "$BACKUP_VERIFY_STATUS" 2>/dev/null || echo '{}') \
+              <(jq -R . "$LUNCHBOX_VAR/backup-too-long.txt" 2>/dev/null | jq -s '{skipped_too_long_paths: .}') ;;
     '') cmd_backup_run ;;
     *) die "backup: unknown option $1" ;;
   esac
@@ -518,6 +522,8 @@ cmd_heartbeat() {
   local health=0 problems result=ok body
   config_load >/dev/null 2>&1 || true
   cmd_health >/dev/null 2>&1 || health=1
+  # The Music tile's figures, once a day (DESIGN.md §12).
+  if extra_enabled navidrome; then install_domain 2>/dev/null; homepage_refresh_stats 2>/dev/null || true; fi
   problems=$(heartbeat_problems "$health")
   [[ -z $problems ]] || result=fail
   body=$(heartbeat_body "$problems")
@@ -888,6 +894,36 @@ cmd_support() {
   esac
 }
 
+cmd_exit_node() {
+  config_load || exit 1
+  [[ $TAILSCALE != off ]] || die "this box doesn't use Tailscale"
+  case ${1:-status} in
+    on|off)
+      config_set EXIT_NODE "$1" || exit 1
+      ts_exit_node || exit 1
+      ts_exit_node_describe ;;
+    status) ts_exit_node_describe ;;
+    *) die "exit-node: on, off or status" ;;
+  esac
+}
+
+cmd_owner_key() {
+  case ${1:-list} in
+    add)
+      local key=${2:-}
+      if [[ -z $key ]]; then
+        [[ -t 0 ]] && echo "Paste the SSH public key (one line), then press Enter:" >&2
+        IFS= read -r key || true
+      fi
+      owner_key_add "$key" ;;
+    remove) owner_key_remove "${2:-}" ;;
+    list)
+      [[ $(owner_keys_count) != 0 ]] || { echo "no owner keys"; return 0; }
+      owner_key_list ;;
+    *) die "owner-key: add [<key>], remove <number> or list" ;;
+  esac
+}
+
 cmd_release() {
   local report=keep updates=keep yes=0 who=${SUDO_USER:-root} answer
   while (( $# )); do
@@ -1007,6 +1043,8 @@ case ${1:-} in
   import)  shift; with_lock cmd_import "$@" ;;
   family)  shift; with_lock cmd_family "$@" ;;
   support) shift; cmd_support "$@" ;;
+  exit-node) shift; with_lock cmd_exit_node "$@" ;;
+  owner-key) shift; with_lock cmd_owner_key "$@" ;;
   admin-login) shift; cmd_admin_login "$@" ;;
   support-login) shift; cmd_support_login "$@" ;;
   release) shift; with_lock cmd_release "$@" ;;

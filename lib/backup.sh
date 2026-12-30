@@ -134,8 +134,9 @@ backup_record() { # <result> [detail]
   local prev='{}' t
   [[ -f $BACKUP_STATUS ]] && prev=$(cat "$BACKUP_STATUS")
   t=$(now_iso)
-  jq --arg r "$1" --arg d "${2:-}" --arg t "$t" \
-    '.result = $r | .detail = $d | .time = $t | if $r == "ok" then .last_ok = $t else . end' <<<"$prev" |
+  jq --arg r "$1" --arg d "${2:-}" --arg t "$t" --argjson skipped "$(backup_too_long_count)" \
+    '.result = $r | .detail = $d | .time = $t | .skipped_too_long = $skipped
+     | if $r == "ok" then .last_ok = $t else . end' <<<"$prev" |
     write_atomic "$BACKUP_STATUS"
   log "backup: $1${2:+ ($2)}"
 }
@@ -184,16 +185,32 @@ backup_prepare() {
 
 # backup_upload: the data disk to the bucket. Files deleted on the box are kept in B2 for 30 days by
 # the bucket's lifecycle rule. The first upload can take days: each night carries on where it stopped.
+# Names too long to store once encrypted are skipped and listed (backup_too_long), not a failed night.
 backup_upload() {
-  local ex=() e marker=$LUNCHBOX_VAR/backup-upload-started
-  for e in "${BACKUP_EXCLUDES[@]}"; do ex+=(--exclude "$e"); done
+  local e marker=$LUNCHBOX_VAR/backup-upload-started filters=$LUNCHBOX_VAR/backup-filters
   mkdir -p "$(dirname "$BACKUP_LOG")"
+  backup_find_too_long || return 1
+  { for e in "${BACKUP_EXCLUDES[@]}"; do echo "- $e"; done; cat "$LUNCHBOX_VAR/backup-too-long.rules"; } > "$filters"
   touch "$marker"
-  lb_rclone sync "$LUNCHBOX_DATA" crypt: "${ex[@]}" --skip-links --fast-list --transfers 4 \
+  lb_rclone sync "$LUNCHBOX_DATA" crypt: --filter-from "$filters" --skip-links --fast-list --transfers 4 \
     --bwlimit "$BACKUP_BWLIMIT" --log-file "$BACKUP_LOG" --log-level INFO || return 1
   # Files no newer than this were in the upload that just finished: the restore test samples those.
   cp -p "$marker" "$LUNCHBOX_VAR/backup-uploaded"
 }
+
+# backup_find_too_long: lists in $LUNCHBOX_VAR/backup-too-long.txt the paths whose encrypted names the
+# bucket can't take, and writes the rclone rules that skip them.
+backup_find_too_long() {
+  python3 -I "$(dirname "${BASH_SOURCE[0]}")/backup_names.py" "$LUNCHBOX_DATA" "$BACKUP_CONF" \
+    "$LUNCHBOX_VAR/backup-too-long.rules" "${BACKUP_EXCLUDES[@]}" > "$LUNCHBOX_VAR/backup-too-long.txt.tmp" ||
+    { warn "backup: checking name lengths failed"; return 1; }
+  mv "$LUNCHBOX_VAR/backup-too-long.txt.tmp" "$LUNCHBOX_VAR/backup-too-long.txt"
+  local n
+  n=$(wc -l < "$LUNCHBOX_VAR/backup-too-long.txt")
+  (( n == 0 )) || warn "backup: skipping $n name(s) too long to store; see lunchbox backup status"
+}
+
+backup_too_long_count() { wc -l < "$LUNCHBOX_VAR/backup-too-long.txt" 2>/dev/null || echo 0; }
 
 # --- monthly restore test ---------------------------------------------------------------------------
 

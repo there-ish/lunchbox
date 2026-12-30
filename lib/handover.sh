@@ -95,7 +95,9 @@ The family signs in to their Tailscale account on the next screen (a free person
     config_set TS_HOSTNAME "$host"
     tailscale logout 2>/dev/null || true
     say_block "Scan the code with a phone, or open the link, and sign in with the family's account:"
-    tailscale up --hostname="$host" --accept-dns=false --qr --timeout=30m || { warn "the sign-in didn't finish; run lunchbox handover again"; return 1; }
+    # --reset: `tailscale up` refuses fixed flags once other settings (such as the exit node) are on;
+    # ts_exit_node puts the box's own settings back afterwards.
+    tailscale up --reset --hostname="$host" --accept-dns=false --qr --timeout=30m || { warn "the sign-in didn't finish; run lunchbox handover again"; return 1; }
     log "the box is in the family's tailnet as $(ts_dnsname)"
     log "setting the apps up for the new address"
     cmd_install || return 1

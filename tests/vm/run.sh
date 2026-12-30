@@ -13,7 +13,8 @@
 #   tests/vm/run.sh handover         handover answered as a family would; the support panel
 #   tests/vm/run.sh stick            build the installer ISO, install a UEFI machine from it, untouched
 #   tests/vm/run.sh stick-proxmox    the same over an SSD laid out as Proxmox lays it out (LVM, thin pool)
-#   tests/vm/run.sh tailscale        install joining a real tailnet; apps over HTTPS (manual: needs a key)
+#   tests/vm/run.sh tailscale        install joining a real tailnet; apps over HTTPS; the exit node (manual:
+#                                    needs a key; LB_TEST_LAPTOP=0 skips the checks from this laptop)
 #   tests/vm/run.sh check <vm>       just the checks, on a test VM that's already installed
 #
 # Every VM and disk it makes is removed on exit, pass or fail.
@@ -194,6 +195,29 @@ scenario_tailscale() {
     curl -fsS -m 20 -o /dev/null https://$name:8000/"
   check "the re-run makes no changes" vm_ssh "$vm" 'sudo lunchbox install 2>&1 | grep -q "nothing to do"'
 
+  say "the exit node (DESIGN.md §12)"
+  check "off by default: not advertised" vm_ssh "$vm" 'sudo lunchbox exit-node status | grep -qx "exit node: off"'
+  vm_ssh "$vm" 'sudo lunchbox exit-node on' > "$RUN/$vm-exit.log" 2>&1
+  check "on: advertised, and waiting for approval" vm_ssh "$vm" '
+    sudo tailscale debug prefs | jq -e ".AdvertiseRoutes | index(\"0.0.0.0/0\")" >/dev/null &&
+    sudo lunchbox exit-node status | grep -q "waiting for approval"'
+  check "on: forwarding on, and the box keeps taking router adverts for its IPv6 address" vm_ssh "$vm" '
+    [[ $(sysctl -n net.ipv4.ip_forward net.ipv6.conf.all.forwarding net.ipv6.conf.all.accept_ra | paste -sd" ") == "1 1 2" ]]'
+  check "on: kept in box.env, and a re-run changes nothing" vm_ssh "$vm" '
+    sudo grep -qx EXIT_NODE=on /etc/lunchbox/box.env && sudo lunchbox install 2>&1 | grep -q "nothing to do"'
+  check "on: the heartbeat says waiting" vm_ssh "$vm" 'sudo lunchbox heartbeat --print 2>/dev/null | jq -e ".exit_node == \"waiting\"" >/dev/null'
+  # What handover does to move tailnets: tailscale up with fixed flags, refused without --reset once
+  # the exit node is on.
+  check "tailscale up --reset works with the exit node on" vm_ssh "$vm" "
+    sudo tailscale up --reset --hostname=$vm --accept-dns=false --timeout=60s && sudo lunchbox install >/dev/null 2>&1 &&
+    sudo tailscale debug prefs | jq -e '.AdvertiseRoutes | index(\"0.0.0.0/0\")' >/dev/null"
+  vm_ssh "$vm" 'sudo lunchbox exit-node off' >> "$RUN/$vm-exit.log" 2>&1
+  check "off: no longer advertised, IPv6 forwarding off, IPv4 kept for Docker" vm_ssh "$vm" '
+    ! sudo tailscale debug prefs | jq -e ".AdvertiseRoutes // [] | index(\"0.0.0.0/0\")" >/dev/null &&
+    [[ $(sysctl -n net.ipv4.ip_forward net.ipv6.conf.all.forwarding | paste -sd" ") == "1 0" ]] &&
+    sudo lunchbox health >/dev/null'
+
+  [[ ${LB_TEST_LAPTOP:-1} == 1 ]] || { vm_ssh "$vm" 'sudo tailscale logout' || true; return 0; }
   say "from this laptop (switch it to the box's tailnet; waiting up to 10 min)"
   for ((i = 0; i < 120; i++)); do
     tailscale status --json 2>/dev/null | jq -e --arg n "$name" '.Peer[] | select(.DNSName == "\($n).")' >/dev/null && break
@@ -364,8 +388,14 @@ scenario_backup() {
   check "the timers are on" vm_ssh "$a" 'systemctl is-enabled -q lunchbox-backup.timer lunchbox-heartbeat.timer lunchbox-verify.timer'
 
   say "the nightly backup"
+  # A name too long to store once encrypted (150 characters: 256 once encrypted): skipped and listed,
+  # not a failed night (DESIGN.md §8).
+  vm_ssh "$a" 'sudo mkdir -p /srv/lunchbox/data/files/long-test && sudo touch "/srv/lunchbox/data/files/long-test/$(printf "n%.0s" $(seq 150))"'
   vm_ssh "$a" 'sudo systemctl start lunchbox-backup.service' || true
   check "finished ok" vm_ssh "$a" '[[ $(sudo jq -r .result /var/lib/lunchbox/last-backup.json) == ok ]]'
+  check "  …skipping the one name too long to store, and saying so" vm_ssh "$a" '
+    sudo jq -e ".skipped_too_long == 1" /var/lib/lunchbox/last-backup.json >/dev/null &&
+    sudo lunchbox backup status | jq -e ".skipped_too_long_paths[0] | startswith(\"files/long-test/nnn\")" >/dev/null'
   check "both databases dumped" vm_ssh "$a" 'sudo test -s /srv/lunchbox/data/dbdumps/nightly/immich.sql.gz -a -s /srv/lunchbox/data/dbdumps/nightly/nextcloud.sql'
   check "a snapshot of each app" vm_ssh "$a" '
     for x in collabora nextcloud immich homepage; do sudo ls /srv/lunchbox/pool/@snapshots | grep -q "nightly-$x$" || exit 1; done'
@@ -651,6 +681,10 @@ as_support() {
 }
 can_login() { vm_ssh "$1" "sudo /root/accounts.sh login $2 '$3' '$4'"; }
 support_shut() { ! as_support "$1"; }
+as_owner() { # <vm>: logs in with the owner's own key
+  ssh -q -i "$RUN/owner-key" -p "$(_vm_port "$1")" -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
+      -o ConnectTimeout=5 -o BatchMode=yes lunchbox@127.0.0.1 true
+}
 reinstall_then_shut() { vm_ssh "$1" 'sudo lunchbox install' >/dev/null 2>&1; support_shut "$1"; }
 release_unconfirmed_refused() { ! vm_ssh "$1" 'sudo lunchbox release --report off --updates stop' >/dev/null 2>&1; }
 bob_signs_in() { can_login "$1" nextcloud bob "$2" && can_login "$1" immich bob@test.invalid "$2"; }
@@ -663,6 +697,7 @@ scenario_support() {
   vm_prepare
   make_release || return 1
   ssh-keygen -q -t ed25519 -N '' -C support-test -f "$RUN/support-key"
+  ssh-keygen -q -t ed25519 -N '' -C owner-test -f "$RUN/owner-key"
   say "fresh VM: $vm, a sold box (support keys and the lunchbox user, as the stick sets up), extras on"
   VMS+=("$vm")
   vm_up "$vm" 2241
@@ -722,9 +757,14 @@ scenario_support() {
   admin_login "$vm" immich >/dev/null
   check "a second Immich admin-login ends the first one's password" vm_ssh "$vm" "! sudo /root/accounts.sh login immich '$login' '$pw'"
 
-  say "the support switch"
+  say "the support switch, and an owner key of the family's own"
+  check "no owner key yet: it can't log in" eval '! as_owner "$vm"'
+  vm_ssh "$vm" 'sudo lunchbox owner-key add' < "$RUN/owner-key.pub" > "$RUN/$vm-owner.log" 2>&1
+  check "owner key added: it logs in" as_owner "$vm"
+  check "the heartbeat counts one owner key" vm_ssh "$vm" 'sudo lunchbox heartbeat --print 2>/dev/null | jq -e ".owner_keys == 1" >/dev/null'
   vm_ssh "$vm" 'sudo lunchbox support off --by test' > "$RUN/$vm-support.log" 2>&1
   check "off: Matt's key no longer logs in" support_shut "$vm"
+  check "off: the owner's key still logs in" as_owner "$vm"
   check "off: support-login refused" vm_ssh "$vm" '! sudo lunchbox support-login immich'
   check "off: the heartbeat says so, and isn't failing for it" vm_ssh "$vm" '
     sudo lunchbox heartbeat --print 2>/dev/null | jq -e ".support == \"off\" and (.problems | map(select(test(\"support\"))) | length == 0)" >/dev/null'
@@ -742,6 +782,9 @@ scenario_support() {
     ! systemctl is-enabled -q lunchbox-update.timer && sudo lunchbox install >/dev/null 2>&1 && ! systemctl is-enabled -q lunchbox-update.timer'
   check "released: the backup and heartbeat timers carry on" vm_ssh "$vm" 'systemctl is-enabled -q lunchbox-backup.timer && systemctl is-enabled -q lunchbox-heartbeat.timer'
   check "released: the family can still sign in" can_login "$vm" nextcloud ana ana-test-only-2
+  check "released: the owner's key still logs in" as_owner "$vm"
+  vm_ssh "$vm" 'sudo lunchbox owner-key remove 1' >> "$RUN/$vm-owner.log" 2>&1
+  check "owner key removed: it no longer logs in" eval '! as_owner "$vm"'
 }
 
 # --- handover and the support panel (DESIGN.md §3, §7) ----------------------------------------------------
@@ -773,6 +816,7 @@ scenario_handover() {
   make_release || return 1
   rm -rf "$share"; mkdir -p "$share"
   ssh-keygen -q -t ed25519 -N '' -C support-test -f "$RUN/support-key"
+  ssh-keygen -q -t ed25519 -N '' -C owner-test -f "$RUN/owner-key"
   say "fresh VM: $vm, a sold box before handover; a folder on the laptop stands in for B2"
   VMS+=("$vm")
   LB_TEST_SHARE=$share vm_up "$vm" 2242

@@ -9,7 +9,7 @@ source "$(dirname "${BASH_SOURCE[0]}")/common.sh"
 
 BOX_ENV_KEYS=(BOX_ID CHANNEL TZ FAMILY_NAME PHONE_REGION DICTIONARIES EXTRAS REPORT_URL DOMAIN
               STATE_DEVICE DATA_DEVICE FORMAT_CONFIRM LUNCHBOX_SINGLE_DISK
-              TAILSCALE TS_AUTHKEY_FILE TS_HOSTNAME MANIFEST_URL MANIFEST_PUBKEYS)
+              TAILSCALE TS_AUTHKEY_FILE TS_HOSTNAME EXIT_NODE MANIFEST_URL MANIFEST_PUBKEYS)
 
 # config_load [file]: sets the box.env keys as shell variables, with defaults for the ones left out.
 config_load() {
@@ -26,10 +26,11 @@ config_load() {
   fi
   : "${CHANNEL:=stable}" "${TZ:=Etc/UTC}" "${DICTIONARIES:=en_GB en_US}" "${TAILSCALE:=on}"
   : "${MANIFEST_URL:=https://raw.githubusercontent.com/there-ish/lunchbox/main/channels}"
-  : "${EXTRAS:=}" "${FAMILY_NAME:=}" "${PHONE_REGION:=}" "${DOMAIN:=}" "${BOX_ID:=}"
+  : "${EXTRAS:=}" "${FAMILY_NAME:=}" "${PHONE_REGION:=}" "${DOMAIN:=}" "${BOX_ID:=}" "${EXIT_NODE:=off}"
   [[ $CHANNEL =~ ^(canary|pilot|stable)$ ]] || { warn "box.env: CHANNEL must be canary, pilot or stable"; return 1; }
   [[ -e /usr/share/zoneinfo/$TZ ]] || { warn "box.env: unknown time zone $TZ"; return 1; }
   [[ -z $BOX_ID || $BOX_ID =~ ^[a-z0-9-]+$ ]] || { warn "box.env: BOX_ID may only have a-z, 0-9 and -"; return 1; }
+  [[ $EXIT_NODE =~ ^(on|off)$ ]] || { warn "box.env: EXIT_NODE must be on or off"; return 1; }
 }
 
 # secret <name>: prints the named secret, generating it the first time. Never regenerated, so a

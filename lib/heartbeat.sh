@@ -6,7 +6,7 @@
 
 [[ -n ${_LUNCHBOX_HEARTBEAT:-} ]] && return 0
 _LUNCHBOX_HEARTBEAT=1
-for _f in common config support licence; do
+for _f in common config support licence tailscale; do
   # shellcheck source=/dev/null
   source "$(dirname "${BASH_SOURCE[0]}")/$_f.sh"
 done
@@ -16,6 +16,11 @@ unset _f
 HEARTBEAT_BACKUP_MAX_DAYS=3     # a backup older than this is a failure
 HEARTBEAT_FIRST_UPLOAD_DAYS=14  # how long the first upload may take before that applies
 HEARTBEAT_CHECK_MAX_DAYS=7      # no successful update check for this long is a failure
+
+# The exit node's state (off, waiting or ready); off on a box without Tailscale.
+_hb_exit_node() {
+  if [[ ${TAILSCALE:-on} != off ]] && command -v tailscale >/dev/null; then ts_exit_node_state; else echo off; fi
+}
 
 _days_since() { # <ISO time>: whole days since then (a large number if empty)
   [[ -n $1 && $1 != null ]] || { echo 99999; return; }
@@ -97,17 +102,19 @@ heartbeat_body() {
     --arg problems "$problems" --argjson ssd "$free_ssd" --argjson data "$free_data" \
     --argjson sec "$(apt-get -s upgrade 2>/dev/null | grep -c '^Inst .*-security' || true)" \
     --argjson reboot "$([[ -f /run/reboot-required ]] && echo true || echo false)" \
-    --argjson up "$(( $(cut -d. -f1 /proc/uptime) / 86400 ))" --arg support "$(support_state)" '
+    --argjson up "$(( $(cut -d. -f1 /proc/uptime) / 86400 ))" --arg support "$(support_state)" \
+    --argjson owner_keys "$(owner_keys_count)" --arg exit_node "$(_hb_exit_node)" '
     {box: $box, lunchbox: $lb, serial: ($inst.serial // null), channel: $ch,
      result: (if $problems == "" then "ok" else "fail" end),
      problems: ($problems | split("\n") | map(select(. != ""))),
      apps: (($inst.apps // {}) | map_values(.version)),
      update: {result: ($upd.result // null), serial: ($upd.serial // null), time: ($upd.time // null)},
      backup: {last_ok: ($bak.last_ok // null), last_result: ($bak.result // null),
+              skipped_too_long: ($bak.skipped_too_long // 0),
               restore_test: ($ver.result // null), restore_test_time: ($ver.time // null)},
      licence: {state: ($lic.state // null), expires: ($lic.expires // null)},
      disk: {ssd_free_pct: $ssd, data_free_pct: $data},
-     support: $support, security_updates_pending: $sec, reboot_required: $reboot, uptime_days: $up}'
+     support: $support, owner_keys: $owner_keys, exit_node: $exit_node, security_updates_pending: $sec, reboot_required: $reboot, uptime_days: $up}'
 }
 
 # heartbeat_send <body> <ok|fail>: pings REPORT_URL (nothing to send if it's empty: reporting off).
