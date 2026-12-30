@@ -1165,6 +1165,14 @@ memory cap (§2, level 2), instead of CT 102. **The public demo** goes in an iso
     "Allow local network access"; it's limited by the home upload speed; turn it off at home.
   - It shares the home upload with the nightly B2 backup (02:00–05:00): fine, but worth a line.
   - Whether a box shared into the support tailnet could be used as an exit node from there (it shouldn't).
+- **An owner's own SSH key, apart from support (raised 30 Dec 2026).** On Matt's box, turning support off
+  also locks Matt the owner out, because the support keys are the only keys sshd takes for `lunchbox`
+  (§7). That's right for a customer's box, but an owner who manages their own box (Matt's, or a
+  technical customer) may want their own way in that the support switch doesn't touch. Idea: a second
+  key list, such as `/etc/lunchbox/owner-keys`, that the drop-in always includes, and that only someone
+  on the box (or the panel) can change, never support. Still to decide: whether to offer it to customers
+  at all, how keys are added (panel, stick, or `lunchbox owner-key add`), and whether the heartbeat
+  reports that owner keys exist.
 - **Before the first paid customer:** the support tailnet's Tailscale plan (§13). The support tailnet's
   GitHub org is `lunch-lady`.
 
