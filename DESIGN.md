@@ -1150,29 +1150,28 @@ memory cap (§2, level 2), instead of CT 102. **The public demo** goes in an iso
 - **The box as a Tailscale exit node (raised 29 Dec 2026).** Matt's own box does this by hand so the
   family can use guest Wi-Fi (caravan parks, hotels) safely: their phones and laptops send everything
   through the box at home. **Decided 29 Dec 2026: on every box (not tied to the update subscription),
-  off by default.** Still to design before building:
-  - A `box.env` setting (`EXIT_NODE=on|off`, default off) and a panel switch, so it survives a rebuild
-    and is tested. Lunchbox would write the sysctl file (`net.ipv4.ip_forward`, `net.ipv6.conf.all.forwarding`,
-    and `net.ipv6.conf.all.accept_ra = 2`, or the box loses its home IPv6 address) and run
-    `tailscale set --advertise-exit-node`.
-  - Approval: the box is in the customer's tailnet, so they approve it in their console. Handover walks
-    them through it, like disabling key expiry, or the heartbeat/panel notes it's advertised but not
-    approved.
-  - Handover and joining use `tailscale up` with fixed flags, which Tailscale refuses once other settings
-    (such as advertising an exit node) are on: switch those to `tailscale set`, or pass the setting too.
-    Needed anyway, for Matt's box.
-  - A one-page guide for owners: log in to the guest Wi-Fi first, then pick the box as exit node; turn off
-    "Allow local network access"; it's limited by the home upload speed; turn it off at home.
-  - It shares the home upload with the nightly B2 backup (02:00–05:00): fine, but worth a line.
-  - Whether a box shared into the support tailnet could be used as an exit node from there (it shouldn't).
-- **An owner's own SSH key, apart from support (raised 30 Dec 2026).** On Matt's box, turning support off
-  also locks Matt the owner out, because the support keys are the only keys sshd takes for `lunchbox`
-  (§7). That's right for a customer's box, but an owner who manages their own box (Matt's, or a
-  technical customer) may want their own way in that the support switch doesn't touch. Idea: a second
-  key list, such as `/etc/lunchbox/owner-keys`, that the drop-in always includes, and that only someone
-  on the box (or the panel) can change, never support. Still to decide: whether to offer it to customers
-  at all, how keys are added (panel, stick, or `lunchbox owner-key add`), and whether the heartbeat
-  reports that owner keys exist.
+  off by default. Decided 30 Dec 2026, building for 0.1.1:**
+  - `EXIT_NODE=on|off` in `box.env` (default off), so it survives a rebuild. `lunchbox exit-node on|off`
+    and a panel switch both set it. On, Lunchbox writes the sysctl file (`net.ipv4.ip_forward`,
+    `net.ipv6.conf.all.forwarding`, and `net.ipv6.conf.all.accept_ra = 2`, or the box loses its home
+    IPv6 address) and runs `tailscale set --advertise-exit-node`; off undoes both.
+  - Approval stays with the owner, in their Tailscale console. The panel shows "on, waiting for approval"
+    with a link to the console until Tailscale reports it approved, then "on and ready".
+  - Handover and joining switch from `tailscale up` to `tailscale set` where the box is already in a
+    tailnet, since Tailscale refuses `up` with fixed flags once other settings are on.
+  - A one-page owner guide: log in to the guest Wi-Fi first, then pick the box as exit node; turn off
+    "Allow local network access"; it's limited by the home upload speed and shares it with the nightly
+    backup (02:00–05:00); turn it off at home.
+  - Still to check, not build: a box shared into the support tailnet shouldn't be usable as an exit node
+    from there.
+- **An owner's own SSH keys, apart from support (decided 30 Dec 2026, building for 0.1.1).** Turning
+  support off cuts the support keys, which on Matt's box were also Matt the owner's only way in. Every
+  box gets a second key list, `/etc/lunchbox/owner-keys`, empty by default, that the sshd drop-in always
+  includes and that the support switch and `lunchbox release` never touch. Owners add or remove keys in
+  the panel (behind the family password) or with `lunchbox owner-key add|remove|list` on the box. Support
+  doesn't add owner keys: support has sudo, so this is a rule Matt keeps, not something the box can
+  enforce, and the panel is the owner's own way. The heartbeat reports how many owner keys there are,
+  never the keys. Matt's box gets Matt's key when 0.1.1 goes on.
 - **Before the first paid customer:** the support tailnet's Tailscale plan (§13). The support tailnet's
   GitHub org is `lunch-lady`.
 
