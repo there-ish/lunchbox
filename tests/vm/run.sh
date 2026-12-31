@@ -187,12 +187,15 @@ scenario_tailscale() {
     sudo docker exec -u www-data nextcloud php occ config:system:get trusted_domains 0 | grep -qx $name"
   check "every app is healthy" vm_ssh "$vm" 'sudo lunchbox health'
   # The first request for each port fetches the HTTPS certificate, which can take a minute.
+  # The box ignores the tailnet's DNS, so it can't look its own name up: point curl at its tailnet address.
   check "the apps answer over HTTPS on the tailnet, from the box" vm_ssh "$vm" "
-    for i in \$(seq 30); do curl -fsS -m 20 -o /dev/null https://$name:8443/api/server/ping && break; sleep 5; done
-    curl -fsS -m 20 https://$name:8443/api/server/ping | grep -q pong &&
-    curl -fsS -m 20 https://$name/status.php | grep -q '\"installed\":true' &&
-    curl -fsS -m 20 https://$name:9443/hosting/discovery | grep -q wopi-discovery &&
-    curl -fsS -m 20 -o /dev/null https://$name:8000/"
+    ip=\$(tailscale ip -4)
+    c() { curl -fsS -m 20 --resolve $name:443:\$ip --resolve $name:8443:\$ip --resolve $name:9443:\$ip --resolve $name:8000:\$ip \"\$@\"; }
+    for i in \$(seq 30); do c -o /dev/null https://$name:8443/api/server/ping && break; sleep 5; done
+    c https://$name:8443/api/server/ping | grep -q pong &&
+    c https://$name/status.php | grep -q '\"installed\":true' &&
+    c https://$name:9443/hosting/discovery | grep -q wopi-discovery &&
+    c -o /dev/null https://$name:8000/"
   check "the re-run makes no changes" vm_ssh "$vm" 'sudo lunchbox install 2>&1 | grep -q "nothing to do"'
 
   say "the exit node (DESIGN.md §12)"
@@ -202,7 +205,7 @@ scenario_tailscale() {
     sudo tailscale debug prefs | jq -e ".AdvertiseRoutes | index(\"0.0.0.0/0\")" >/dev/null &&
     sudo lunchbox exit-node status | grep -q "waiting for approval"'
   check "on: forwarding on, and the box keeps taking router adverts for its IPv6 address" vm_ssh "$vm" '
-    [[ $(sysctl -n net.ipv4.ip_forward net.ipv6.conf.all.forwarding net.ipv6.conf.all.accept_ra | paste -sd" ") == "1 1 2" ]]'
+    [[ $(/usr/sbin/sysctl -n net.ipv4.ip_forward net.ipv6.conf.all.forwarding net.ipv6.conf.all.accept_ra | paste -sd" ") == "1 1 2" ]]'
   check "on: kept in box.env, and a re-run changes nothing" vm_ssh "$vm" '
     sudo grep -qx EXIT_NODE=on /etc/lunchbox/box.env && sudo lunchbox install 2>&1 | grep -q "nothing to do"'
   check "on: the heartbeat says waiting" vm_ssh "$vm" 'sudo lunchbox heartbeat --print 2>/dev/null | jq -e ".exit_node == \"waiting\"" >/dev/null'
@@ -214,7 +217,7 @@ scenario_tailscale() {
   vm_ssh "$vm" 'sudo lunchbox exit-node off' >> "$RUN/$vm-exit.log" 2>&1
   check "off: no longer advertised, IPv6 forwarding off, IPv4 kept for Docker" vm_ssh "$vm" '
     ! sudo tailscale debug prefs | jq -e ".AdvertiseRoutes // [] | index(\"0.0.0.0/0\")" >/dev/null &&
-    [[ $(sysctl -n net.ipv4.ip_forward net.ipv6.conf.all.forwarding | paste -sd" ") == "1 0" ]] &&
+    [[ $(/usr/sbin/sysctl -n net.ipv4.ip_forward net.ipv6.conf.all.forwarding | paste -sd" ") == "1 0" ]] &&
     sudo lunchbox health >/dev/null'
 
   [[ ${LB_TEST_LAPTOP:-1} == 1 ]] || { vm_ssh "$vm" 'sudo tailscale logout' || true; return 0; }
