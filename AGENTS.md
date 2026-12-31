@@ -38,5 +38,5 @@ update that doc's line in the same commit; touch only the affected entries.
 
 At the end of each build, overwrite this project's page at `~/dev/overview/pages/lunchbox.md` (create the
 folders if missing). Keep it short: status, next steps, what's waiting on Matt, and a link to this repo's
-`docs/INDEX.md`. Overwrite, don't append. `~/dev/overview` is a file-based Logseq graph, so write plain
-Logseq-style markdown bullets. It is not a git repo; don't commit it.
+`docs/INDEX.md`. Overwrite, don't append. `~/dev/overview` is an Obsidian vault (plain markdown), so write plain
+markdown bullets. It is not a git repo; don't commit it.
