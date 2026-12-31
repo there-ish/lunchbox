@@ -40,7 +40,7 @@ with_keys() { echo "$KEYS" > "$LUNCHBOX_ETC/support-keys"; }
   support_sshd
   grep -qx 'PasswordAuthentication no' "$LUNCHBOX_SSHD_CONF"
   grep -qx 'PermitRootLogin no' "$LUNCHBOX_SSHD_CONF"
-  grep -qx "    AuthorizedKeysFile $LUNCHBOX_SSH/authorized_keys" "$LUNCHBOX_SSHD_CONF"
+  grep -qx "    AuthorizedKeysFile $LUNCHBOX_SSH/authorized_keys $LUNCHBOX_ETC/owner-keys" "$LUNCHBOX_SSHD_CONF"
   [[ $(cat "$LUNCHBOX_SSH/authorized_keys") == "$KEYS" ]]
 }
 
@@ -100,4 +100,44 @@ with_keys() { echo "$KEYS" > "$LUNCHBOX_ETC/support-keys"; }
   [[ $(stat -c %a "$LUNCHBOX_ETC/box.env") == 600 ]]
   refute config_set NOT_A_SETTING x
   refute config_set CHANNEL $'a\nb'
+}
+
+# --- owner keys (DESIGN.md §12) ---
+
+OWNER='ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOwnerOwnerOwnerOwnerOwnerOwnerOwnerOwnerOwn matt@phone'
+
+@test "owner keys: sshd always reads them; the support switch and release never touch them" {
+  with_keys
+  support_sshd
+  grep -qx "    AuthorizedKeysFile $LUNCHBOX_SSH/authorized_keys $LUNCHBOX_ETC/owner-keys" "$LUNCHBOX_SSHD_CONF"
+  [[ $(owner_keys_count) == 0 ]]
+  owner_key_add "$OWNER"
+  [[ $(owner_keys_count) == 1 && $(cat "$LUNCHBOX_ETC/owner-keys") == "$OWNER" ]]
+  [[ $(stat -c %a "$LUNCHBOX_ETC/owner-keys") == 644 ]]
+  support_set off panel
+  [[ $(cat "$LUNCHBOX_ETC/owner-keys") == "$OWNER" ]]
+  support_release off keep customer
+  [[ $(cat "$LUNCHBOX_ETC/owner-keys") == "$OWNER" ]]
+}
+
+@test "owner keys: only public keys, no duplicates, listed and removed by number" {
+  with_keys
+  refute owner_key_add "not a key"
+  refute owner_key_add "$(printf '%s\n%s' "$OWNER" "$KEYS")"
+  owner_key_add "  $OWNER  "
+  owner_key_add "$OWNER"
+  [[ $(owner_keys_count) == 1 ]]
+  owner_key_add "$KEYS"
+  [[ $(owner_keys_count) == 2 ]]
+  owner_key_list | grep -q $'^1\tssh-ed25519\tmatt@phone\t'
+  owner_key_list | grep -q $'^2\tssh-ed25519\tsupport@laptop\t'
+  refute owner_key_remove 3
+  refute owner_key_remove x
+  owner_key_remove 1
+  [[ $(owner_keys_count) == 1 ]] && grep -q support@laptop "$LUNCHBOX_ETC/owner-keys"
+}
+
+@test "owner keys: a DIY box keeps its own SSH set-up" {
+  refute owner_key_add "$OWNER"
+  [[ ! -e $LUNCHBOX_ETC/owner-keys ]]
 }

@@ -22,6 +22,11 @@ case "\$1 \${2:-}" in
   "family add") [[ " \$* " == *" --later "* ]] && echo "One-off password for \$5: Abc123Def456" ;;
   "licence status") echo "\$(cat "$BATS_TEST_TMPDIR/licence" 2>/dev/null || echo 'updates: from https://example.invalid, which needs no licence')" ;;
   "licence set") echo "updates: active, renews 2027-06-30" ;;
+  "exit-node status") echo "exit node: \$(cat "$BATS_TEST_TMPDIR/exit" 2>/dev/null || echo off)" ;;
+  "exit-node on") echo "on, waiting for approval in the Tailscale console" > "$BATS_TEST_TMPDIR/exit" ;;
+  "exit-node off") echo off > "$BATS_TEST_TMPDIR/exit" ;;
+  "owner-key list") [[ -s "$BATS_TEST_TMPDIR/ownerkeys" ]] && printf '1\tssh-ed25519\tmatt@phone\tSHA256:abc\n' ;;
+  "owner-key add") echo yes > "$BATS_TEST_TMPDIR/ownerkeys"; echo "owner key added" ;;
 esac
 exit 0
 EOF
@@ -151,4 +156,39 @@ post() { # <path> <field=value…>: as the signed-in family, with the form's tok
   [[ $(post /licence "key= GOOD-1234-5678-9ABC ") == 303 ]]
   grep -qx "ARGS licence set" "$CALLS"
   grep -qx "STDIN GOOD-1234-5678-9ABC" "$CALLS"
+}
+
+@test "exit node: off with an explanation; on runs lunchbox exit-node and shows the approval step" {
+  sign_in >/dev/null
+  curl -s -b "$JAR" "$URL/" | grep -q "Private connection when you're away"
+  [[ $(post /exitnode to=on) == 303 ]]
+  grep -qx 'ARGS exit-node on' "$CALLS"
+  curl -s -b "$JAR" "$URL/" | grep -q 'Use as exit node'
+  [[ $(post /exitnode to=sideways) == 303 ]]
+  refute grep -q 'exit-node sideways' "$CALLS"
+  post /exitnode to=off >/dev/null
+  grep -qx 'ARGS exit-node off' "$CALLS"
+}
+
+@test "owner keys: the key goes on stdin; anything that isn't a public key never reaches lunchbox" {
+  sign_in >/dev/null
+  curl -s -b "$JAR" "$URL/" | grep -q 'Your own SSH keys'
+  post /ownerkey/add 'key=-----BEGIN OPENSSH PRIVATE KEY-----' >/dev/null
+  refute grep -q 'owner-key add' "$CALLS"
+  post /ownerkey/add 'key=ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOwner matt@phone' >/dev/null
+  grep -qx 'ARGS owner-key add' "$CALLS"
+  grep -qx 'STDIN ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOwner matt@phone' "$CALLS"
+  curl -s -b "$JAR" "$URL/" | grep -q 'matt@phone'
+  post /ownerkey/remove 'n=1; rm -rf /' >/dev/null
+  refute grep -q 'owner-key remove' "$CALLS"
+  post /ownerkey/remove n=1 >/dev/null
+  grep -qx 'ARGS owner-key remove 1' "$CALLS"
+}
+
+@test "backup: names skipped for being too long are shown, and only when there are some" {
+  sign_in >/dev/null
+  echo '{"result":"ok","last_ok":"2027-02-01T03:00:00Z","skipped_too_long":0}' > "$LUNCHBOX_VAR/last-backup.json"
+  refute grep -q 'Not backed up' <(curl -s -b "$JAR" "$URL/")
+  echo '{"result":"ok","last_ok":"2027-02-01T03:00:00Z","skipped_too_long":3}' > "$LUNCHBOX_VAR/last-backup.json"
+  curl -s -b "$JAR" "$URL/" | grep -q '3 files or folders with names too long'
 }

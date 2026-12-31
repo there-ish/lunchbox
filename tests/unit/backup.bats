@@ -114,3 +114,61 @@ STUB
   LUNCHBOX_NOW=2027-02-02T03:00:00Z backup_record failed upload
   jq -e '.result == "failed" and .detail == "upload" and .last_ok == "2027-02-01T03:00:00Z"' "$BACKUP_STATUS" >/dev/null
 }
+
+# --- names too long to store once encrypted (DESIGN.md §8) ---
+
+conf_for() { # <filename_encoding> <remote>
+  printf '[store]\ntype = b2\n\n[crypt]\ntype = crypt\nremote = %s\nfilename_encryption = standard\nfilename_encoding = %s\ndirectory_name_encryption = true\n' "$2" "$1" > "$BATS_TEST_TMPDIR/rc.conf"
+}
+long() { python3 -c "print('$1' * $2)"; }
+
+@test "too-long names: 143 characters fit, 144 don't (base32); folders skipped whole; excludes not checked" {
+  conf_for base32 store:bucket/lunchbox
+  d=$BATS_TEST_TMPDIR/data
+  mkdir -p "$d/files/ana/files" "$d/takeout"
+  touch "$d/files/ana/files/$(long a 143)" "$d/files/ana/files/$(long b 144)" "$d/takeout/$(long c 200)"
+  mkdir -p "$d/files/$(long d 150)/inner"
+  touch "$d/files/$(long d 150)/inner/x.jpg"
+  out=$(python3 -I "$REPO/lib/backup_names.py" "$d" "$BATS_TEST_TMPDIR/rc.conf" "$BATS_TEST_TMPDIR/rules" "takeout/**")
+  [[ $(wc -l <<<"$out") == 2 ]]
+  grep -qx "files/ana/files/$(long b 144)" <<<"$out"
+  grep -qx "files/$(long d 150)/" <<<"$out"
+  grep -qx -- "- /files/ana/files/$(long b 144)" "$BATS_TEST_TMPDIR/rules"
+  grep -qx -- "- /files/$(long d 150)/\*\*" "$BATS_TEST_TMPDIR/rules"
+}
+
+@test "too-long names: a deep path over B2's 1024 bytes is skipped from where it gets too long" {
+  conf_for base32 store:bucket/lunchbox
+  d=$BATS_TEST_TMPDIR/data p=$BATS_TEST_TMPDIR/data
+  # Ten folders of 60 characters: 103 bytes each once encrypted, so the tenth goes past 1024.
+  for i in $(seq 10); do p=$p/$(long $i 60); done
+  mkdir -p "$p" && touch "$p/f"
+  out=$(python3 -I "$REPO/lib/backup_names.py" "$d" "$BATS_TEST_TMPDIR/rc.conf" "$BATS_TEST_TMPDIR/rules")
+  [[ $(wc -l <<<"$out") == 1 && $(tr -cd / <<<"$out" | wc -c) == 10 ]]
+}
+
+@test "too-long names: glob characters in a name are escaped in the rule; nothing too long, no rules" {
+  conf_for base32 store:bucket/lunchbox
+  d=$BATS_TEST_TMPDIR/data
+  mkdir -p "$d"
+  touch "$d/ok [1].jpg"
+  python3 -I "$REPO/lib/backup_names.py" "$d" "$BATS_TEST_TMPDIR/rc.conf" "$BATS_TEST_TMPDIR/rules" >/dev/null
+  [[ ! -s $BATS_TEST_TMPDIR/rules ]]
+  touch "$d/$(long x 150)[*].jpg"
+  python3 -I "$REPO/lib/backup_names.py" "$d" "$BATS_TEST_TMPDIR/rc.conf" "$BATS_TEST_TMPDIR/rules" >/dev/null
+  grep -qxF -- "- /$(long x 150)\[\*\].jpg" "$BATS_TEST_TMPDIR/rules"
+}
+
+@test "too-long names: base32768 names are shorter, so a 150-character name fits a bucket (not a disk)" {
+  conf_for base32768 store:bucket/lunchbox
+  d=$BATS_TEST_TMPDIR/data
+  mkdir -p "$d"
+  touch "$d/$(long a 120)"
+  [[ -z $(python3 -I "$REPO/lib/backup_names.py" "$d" "$BATS_TEST_TMPDIR/rc.conf" "$BATS_TEST_TMPDIR/rules") ]]
+}
+
+@test "the backup record counts what was skipped" {
+  printf 'a/b\nc/d\n' > "$LUNCHBOX_VAR/backup-too-long.txt"
+  backup_record ok
+  jq -e '.result == "ok" and .skipped_too_long == 2' "$BACKUP_STATUS" >/dev/null
+}

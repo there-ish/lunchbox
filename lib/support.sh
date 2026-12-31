@@ -7,6 +7,10 @@
 # Matt's way in, and nothing Matt holds can turn it back on. Updates, backups and the heartbeat carry on
 # either way.
 #
+# Owner keys ($LUNCHBOX_ETC/owner-keys, DESIGN.md §12) are the box owner's own way in as the same user:
+# empty by default, always read by sshd alongside the support file, and never touched by the switch or by
+# leaving support. The owner adds them in the panel or with `lunchbox owner-key`.
+#
 # States ($LUNCHBOX_VAR/support): on, off, released (support left for good), none (a DIY box: no keys).
 
 [[ -n ${_LUNCHBOX_SUPPORT:-} ]] && return 0
@@ -61,12 +65,63 @@ PasswordAuthentication no
 KbdInteractiveAuthentication no
 PermitRootLogin no
 Match User $SUPPORT_USER
-    AuthorizedKeysFile $LUNCHBOX_SSH/authorized_keys
+    AuthorizedKeysFile $LUNCHBOX_SSH/authorized_keys $(owner_keys_file)
 EOF
   _support_apply
   if (( LUNCHBOX_CHANGES > before )) && command -v sshd >/dev/null; then
     if sshd -t; then systemctl reload ssh 2>/dev/null || true; fi
   fi
+}
+
+# --- owner keys ------------------------------------------------------------------------------------
+
+owner_keys_file() { echo "$LUNCHBOX_ETC/owner-keys"; }
+
+# owner_keys_count: how many owner keys there are (the heartbeat reports this, never the keys).
+owner_keys_count() {
+  local n
+  n=$(grep -cE '^(ssh-|ecdsa-|sk-)' "$(owner_keys_file)" 2>/dev/null) || true
+  echo "${n:-0}"
+}
+
+# owner_key_add <public key line>: adds one key (a key already there is left as it is).
+owner_key_add() {
+  local key=$1 f
+  f=$(owner_keys_file)
+  [[ $(support_state) != none ]] || { warn "a DIY box: add your key to the lunchbox user's ~/.ssh/authorized_keys as usual"; return 1; }
+  key=$(tr -d '\r' <<<"$key" | sed -E 's/^[[:space:]]+|[[:space:]]+$//g')
+  if [[ $key == *$'\n'* ]] || ! support_keys_valid <<<"$key"; then warn "that isn't an SSH public key (one line, such as ssh-ed25519 AAAA… name)"; return 1; fi
+  if [[ -f $f ]] && cut -d' ' -f2 "$f" | grep -qxF "$(cut -d' ' -f2 <<<"$key")"; then
+    log "that key is already an owner key"; return 0
+  fi
+  ensure_dir "$LUNCHBOX_ETC" 0755
+  { [[ -f $f ]] && cat "$f"; printf '%s\n' "$key"; } | write_atomic "$f" 0644 || return 1
+  log "owner key added: it can log in as $SUPPORT_USER whether support is on or off"
+}
+
+# owner_key_remove <number>: removes the key with that number in owner_key_list.
+owner_key_remove() {
+  local n=$1 f
+  f=$(owner_keys_file)
+  if [[ ! $n =~ ^[1-9][0-9]*$ ]] || (( n > $(owner_keys_count) )); then
+    warn "no owner key $n (see lunchbox owner-key list)"; return 1
+  fi
+  grep -E '^(ssh-|ecdsa-|sk-)' "$f" | sed "${n}d" | write_atomic "$f" 0644 || return 1
+  log "owner key $n removed"
+}
+
+# owner_key_list: one line a key: its number, type, name (the key's comment) and fingerprint.
+owner_key_list() {
+  local f n=0 line fp t c
+  f=$(owner_keys_file)
+  [[ -s $f ]] || return 0
+  while IFS= read -r line; do
+    [[ $line =~ ^(ssh-|ecdsa-|sk-) ]] || continue
+    n=$((n + 1))
+    fp=$(ssh-keygen -lf - <<<"$line" 2>/dev/null | awk '{print $2}') || true
+    read -r t _ c <<<"$line"
+    printf '%s\t%s\t%s\t%s\n' "$n" "$t" "${c:-(no name)}" "${fp:-?}"
+  done < "$f"
 }
 
 # Writes the authorized_keys file the switch calls for.

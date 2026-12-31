@@ -118,3 +118,11 @@ EOF
   echo 'ssh-ed25519 AAAA test' > "$LUNCHBOX_ETC/support-keys"
   [[ $(heartbeat_body "" | jq -r .support) == on ]]
 }
+
+@test "the report counts owner keys (never the keys) and gives the exit node's state" {
+  [[ $(heartbeat_body "" | jq -r '.owner_keys, .exit_node' | paste -sd' ') == "0 off" ]]
+  echo 'ssh-ed25519 AAAA test' > "$LUNCHBOX_ETC/support-keys"
+  echo 'ssh-ed25519 AAAAOWNER matt@phone' > "$LUNCHBOX_ETC/owner-keys"
+  [[ $(heartbeat_body "" | jq -r .owner_keys) == 1 ]]
+  refute grep -q AAAAOWNER <(heartbeat_body "")
+}

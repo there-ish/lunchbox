@@ -39,3 +39,36 @@ setup() {
   is_extra navidrome
   refute is_extra immich
 }
+
+# --- the Music tile's figures (DESIGN.md §12) ---
+
+navidrome_db() { # <songs> <missing songs> <people besides support>
+  mkdir -p "$LUNCHBOX_STATE/apps/navidrome/data" "$LUNCHBOX_DATA/music"
+  python3 - "$LUNCHBOX_STATE/apps/navidrome/data/navidrome.db" "$@" <<'PY'
+import sqlite3, sys
+c = sqlite3.connect(sys.argv[1]); songs, missing, people = map(int, sys.argv[2:])
+c.execute("create table media_file (id text, missing bool)"); c.execute("create table user (user_name text)")
+c.executemany("insert into media_file values (?, ?)", [(str(i), 0) for i in range(songs)] + [("m%d" % i, 1) for i in range(missing)])
+c.executemany("insert into user values (?)", [("support",)] + [("u%d" % i,) for i in range(people)])
+c.commit()
+PY
+}
+
+@test "the Music tile: songs (not missing ones), family members (not support), the music's size" {
+  export LUNCHBOX_DATA=$LUNCHBOX_ROOT/data
+  source "$REPO/lib/compose.sh"
+  source "$REPO/apps/navidrome/app.sh"
+  source "$REPO/apps/homepage/app.sh"
+  extras_init navidrome
+  [[ $(homepage_music_description) == Navidrome ]]
+  navidrome_db 1234 5 3
+  head -c 1572864 /dev/zero > "$LUNCHBOX_DATA/music/a.mp3"
+  read -r songs people bytes <<<"$(navidrome_stats)"
+  [[ $songs == 1234 && $people == 3 && $bytes -ge 1572864 ]]
+  homepage_prepare() { echo prepared >> "$BATS_TEST_TMPDIR/prep"; }
+  mkdir -p "$LUNCHBOX_STATE/apps/homepage/config"
+  homepage_refresh_stats
+  homepage_refresh_stats
+  [[ $(wc -l < "$BATS_TEST_TMPDIR/prep") == 1 ]]   # only when the figures change
+  homepage_music_description | grep -Eq '^Navidrome · 1,?234 songs · 3 people · 1\.[0-9] MB$'
+}

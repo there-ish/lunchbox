@@ -77,6 +77,28 @@ def support_state():
     return m.group(1) if m else "unknown"
 
 
+def exit_node():
+    """(state, words): state is off, waiting, ready or none (a box without Tailscale)."""
+    ok, out = run(["exit-node", "status"], timeout=30)
+    line = out.strip().splitlines()[-1] if out.strip() else ""
+    if not ok or not line.startswith("exit node:"):
+        return "none", ""
+    words = line[len("exit node:"):].strip()
+    state = "ready" if words.startswith("on and ready") else "waiting" if "waiting" in words else (
+        "off" if words == "off" else "pending")
+    return state, words
+
+
+def owner_keys():
+    ok, out = run(["owner-key", "list"], timeout=30)
+    rows = []
+    for line in out.splitlines():
+        parts = line.split("\t")
+        if len(parts) == 4 and parts[0].isdigit():
+            rows.append(dict(zip(("n", "type", "name", "fingerprint"), parts)))
+    return rows
+
+
 def family():
     ok, out = run(["family", "list"], timeout=30)
     rows = []
@@ -169,6 +191,12 @@ def home_page(sess):
     restore_line = "" if not restore else (
         f"<tr><th>Restore test</th><td class='{'ok' if restore == 'ok' else 'bad'}'>{e(restore)} ({when(ver.get('time'))})</td></tr>")
 
+    skipped = bak.get("skipped_too_long") or 0
+    skipped_line = "" if not skipped else (
+        f"<tr><th>Not backed up</th><td class='bad'>{skipped} file{'s' if skipped != 1 else ''} or folder"
+        f"{'s' if skipped != 1 else ''} with names too long to store. "
+        f"<span class='muted'>Support can list them (lunchbox backup status); shorter names fix it.</span></td></tr>")
+
     # Paid updates (DESIGN.md §4): only for boxes whose updates come from the licence gate.
     _, lic = run(["licence", "status"], timeout=30)
     lic = lic.strip().splitlines()[0] if lic.strip() else ""
@@ -204,6 +232,45 @@ Without one the box keeps working as it is; it just doesn't get new versions.</p
                 '<a href="https://login.tailscale.com/admin/machines">Machines</a> → this box → Share, remove the share.</p>'
                 if state in ("on", "off") else "")
 
+    xstate, xwords = exit_node()
+    if xstate == "none":
+        exitnode = ""
+    else:
+        if xstate == "off":
+            xbody = f"""<p class="big">Off</p>
+<p>Turn this on to use the box as your own private connection when you're away: on guest Wi-Fi (caravan
+parks, hotels, cafés), your phone or laptop sends everything through the box at home, so the Wi-Fi's owner
+sees nothing but a connection to Tailscale.</p>
+<form method="post" action="/exitnode"><input type="hidden" name="csrf" value="{csrf}"><input type="hidden" name="to" value="on">
+<button type="submit">Turn on</button></form>"""
+        else:
+            cls = "ok" if xstate == "ready" else "bad"
+            xbody = f"""<p class="big {cls}">{e(xwords[0].upper() + xwords[1:])}</p>"""
+            if xstate == "waiting":
+                xbody += """<p>One more step: in your <a href="https://login.tailscale.com/admin/machines">Tailscale console</a>,
+open this box → ⋯ → Edit route settings, and tick <b>Use as exit node</b>.</p>"""
+            xbody += f"""<p>Away from home: sign in to the guest Wi-Fi first, then in the Tailscale app choose this box as the
+exit node. Turn it off again when you're home. It's as fast as your home internet's upload speed.</p>
+<form method="post" action="/exitnode"><input type="hidden" name="csrf" value="{csrf}"><input type="hidden" name="to" value="off">
+<button class="quiet" type="submit">Turn off</button></form>"""
+        exitnode = f"<section><h2>Private connection when you're away</h2>{xbody}</section>"
+
+    owner = ""
+    if state in ("on", "off", "released"):
+        krows = []
+        for k in owner_keys():
+            krows.append(f"""<tr><td>{e(k['name'])}<br><span class='muted'>{e(k['type'])} {e(k['fingerprint'])}</span></td><td>
+<form method="post" action="/ownerkey/remove" style="margin:0"><input type="hidden" name="csrf" value="{csrf}">
+<input type="hidden" name="n" value="{e(k['n'])}"><button class="quiet" type="submit" style="margin:0">Remove</button></form></td></tr>""")
+        ktable = "<table>" + "".join(krows) + "</table>" if krows else "<p class='muted'>None. Most families never need one.</p>"
+        owner = f"""<section><h2>Your own SSH keys</h2>
+<p>For owners who look after the box themselves: these keys can log in to the box whether support access is on or off.</p>
+{ktable}<details><summary>Add a key</summary>
+<form method="post" action="/ownerkey/add"><input type="hidden" name="csrf" value="{csrf}">
+<label for="sshkey">SSH public key (one line, starting ssh-ed25519 or similar)</label>
+<input type="text" id="sshkey" name="key" required autocomplete="off" spellcheck="false" maxlength="4096">
+<button type="submit">Add</button></form></details></section>"""
+
     fam_rows = []
     for m in family():
         removed = m["status"].startswith("removed")
@@ -232,10 +299,11 @@ your apps, addresses, Tailscale and backup don't change. Afterwards, remove the 
     body = f"""<h1>Support panel</h1><p class="sub">{overall}</p>{flashes}
 <section><h2>The apps</h2><table><tr><th>App</th><th>Version</th><th></th></tr>{''.join(rows)}</table></section>
 <section><h2>Backup and updates</h2><table>
-<tr><th>Last good backup</th><td>{backup_line}</td></tr>{restore_line}
+<tr><th>Last good backup</th><td>{backup_line}</td></tr>{restore_line}{skipped_line}
 <tr><th>Last update</th><td>{e(upd.get('result', 'none yet'))} ({when(upd.get('time'))})</td></tr>
 <tr><th>Lunchbox</th><td>{e(inst.get('lunchbox', '?'))}, release {e(inst.get('serial', '?'))}</td></tr>{licence}</table>{licence_form}</section>
 <section><h2>Support access</h2>{support}</section>
+{exitnode}
 <section><h2>Family members</h2>{fam_table}
 <details><summary>Add someone</summary>
 <form method="post" action="/family/add"><input type="hidden" name="csrf" value="{csrf}">
@@ -247,9 +315,11 @@ your apps, addresses, Tailscale and backup don't change. Afterwards, remove the 
 <label><input type="checkbox" name="later" value="1"> Or make a one-off password they change when they first sign in</label>
 <button type="submit">Add</button></form></details>
 <p class="muted">Removing someone stops them signing in. Their photos and files stay on the box.</p></section>
+{owner}
 {release}
 <section><h2>What the box reports</h2><p>Once a day: app versions and whether they're working, when the last backup and
-update ran, whether updates are paid up, free disk space, pending security updates, and whether support is on. Nothing about your photos, files,
+update ran, whether updates are paid up, free disk space, pending security updates, whether support is on,
+whether the box is offered as an exit node, and how many SSH keys of your own it has (never the keys). Nothing about your photos, files,
 calendars or contacts.</p></section>
 <form method="post" action="/logout"><input type="hidden" name="csrf" value="{csrf}"><button class="quiet" type="submit">Sign out</button></form>"""
     return page("Support panel", body)
@@ -318,7 +388,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(400, page("Refused", "<p>That form had expired. <a href='/'>Back</a></p>"))
         handlers = {"/logout": self.logout, "/support": self.support, "/family/add": self.family_add,
                     "/family/remove": self.family_remove, "/release": self.release,
-                    "/licence": self.licence}
+                    "/licence": self.licence, "/exitnode": self.exitnode,
+                    "/ownerkey/add": self.ownerkey_add, "/ownerkey/remove": self.ownerkey_remove}
         if path not in handlers:
             return self.send(404, page("Not found", "<p>Not found.</p>"))
         handlers[path](token, s, f)
@@ -383,6 +454,27 @@ class Handler(BaseHTTPRequestHandler):
         out = "\n".join(l[len("updates:"):].strip().capitalize() if l.startswith("updates:") else l
                         for l in out.splitlines() if l != "licence key saved")
         self.done(s, ok, out or ("Saved." if ok else "That didn't work."))
+
+    def exitnode(self, token, s, f):
+        to = f.get("to")
+        if to not in ("on", "off"):
+            return self.done(s, False, "Refused.")
+        ok, out = run(["exit-node", to], timeout=120)
+        self.done(s, ok, out or f"Turned {to}.")
+
+    def ownerkey_add(self, token, s, f):
+        key = " ".join(f.get("key", "").split())
+        if not re.fullmatch(r"(ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp(256|384|521)|sk-ssh-ed25519@openssh\.com) [A-Za-z0-9+/=]+( [^\x00-\x1f]*)?", key):
+            return self.done(s, False, "That isn't an SSH public key. It's one line starting ssh-ed25519, ssh-rsa or similar.")
+        ok, out = run(["owner-key", "add"], stdin=key + "\n", timeout=30)
+        self.done(s, ok, out or ("Added." if ok else "That didn't work."))
+
+    def ownerkey_remove(self, token, s, f):
+        n = f.get("n", "")
+        if not n.isdigit():
+            return self.done(s, False, "Refused.")
+        ok, out = run(["owner-key", "remove", n], timeout=30)
+        self.done(s, ok, out)
 
     def release(self, token, s, f):
         if f.get("confirm", "").strip() != "release":

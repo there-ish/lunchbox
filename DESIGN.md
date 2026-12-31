@@ -852,6 +852,12 @@ uploads), and that the apps are then on the internet, so 2FA in the apps becomes
   backup (a dump only loads into the version that made it); restore checks and says which serial to
   install first. A box that already has photos is only overwritten with `--overwrite`. Afterwards the
   nightly backups carry on into the same bucket.
+- **Names too long to store (0.1.1).** Encryption makes every part of a path longer (a 144-character
+  name comes out at 256), and B2 refuses paths over 1024 bytes. Before each upload `lib/backup_names.py`
+  works out each path's encrypted length from rclone.conf's settings; anything too long is skipped (a
+  folder whole) and listed, instead of failing the night. `last-backup.json` and the heartbeat count
+  them, the panel says how many, and `lunchbox backup status` lists them. (On the first box, 977 build
+  files did this on 23 Dec 2026.)
 
 ---
 
@@ -1150,7 +1156,7 @@ memory cap (§2, level 2), instead of CT 102. **The public demo** goes in an iso
 - **The box as a Tailscale exit node (raised 29 Dec 2026).** Matt's own box does this by hand so the
   family can use guest Wi-Fi (caravan parks, hotels) safely: their phones and laptops send everything
   through the box at home. **Decided 29 Dec 2026: on every box (not tied to the update subscription),
-  off by default. Decided 30 Dec 2026, building for 0.1.1:**
+  off by default. Decided 30 Dec 2026; built for 0.1.1 (owner guide: `docs/guest-wifi.md`):**
   - `EXIT_NODE=on|off` in `box.env` (default off), so it survives a rebuild. `lunchbox exit-node on|off`
     and a panel switch both set it. On, Lunchbox writes the sysctl file (`net.ipv4.ip_forward`,
     `net.ipv6.conf.all.forwarding`, and `net.ipv6.conf.all.accept_ra = 2`, or the box loses its home
@@ -1164,7 +1170,7 @@ memory cap (§2, level 2), instead of CT 102. **The public demo** goes in an iso
     backup (02:00–05:00); turn it off at home.
   - Still to check, not build: a box shared into the support tailnet shouldn't be usable as an exit node
     from there.
-- **An owner's own SSH keys, apart from support (decided 30 Dec 2026, building for 0.1.1).** Turning
+- **An owner's own SSH keys, apart from support (decided 30 Dec 2026, built for 0.1.1).** Turning
   support off cuts the support keys, which on Matt's box were also Matt the owner's only way in. Every
   box gets a second key list, `/etc/lunchbox/owner-keys`, empty by default, that the sshd drop-in always
   includes and that the support switch and `lunchbox release` never touch. Owners add or remove keys in
