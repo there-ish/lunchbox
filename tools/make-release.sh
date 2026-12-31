@@ -38,7 +38,7 @@ echo "built $out (sha256 $sha)"
 
 if [[ -n $publish ]]; then
   git tag -a "v$v" -m "Lunchbox $v"
-  git push -q origin "v$v"
+  git push -q origin "refs/tags/v$v"   # not just v$v: a branch can share the name
   gh release create "v$v" "$out" --title "Lunchbox $v" --notes "Lunchbox $v. Boxes take it when a signed manifest points at it." >/dev/null
   # What a box downloads must be what was built.
   curl -fsSL "$url" | sha256sum | grep -q "^$sha " || die "the published asset doesn't match the tarball"
