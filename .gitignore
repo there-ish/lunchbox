@@ -5,3 +5,4 @@ channels/stable.json
 channels/stable.json.minisig
 .wrangler/
 __pycache__/
+dist/
